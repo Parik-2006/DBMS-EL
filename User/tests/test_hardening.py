@@ -262,3 +262,15 @@ class PariRegressionTests(SimpleTestCase):
         import inspect
         from User import views
         self.assertIn('LogisticRegression(', inspect.getsource(views._do_train_model))
+
+
+class ProductionCookieDefaultsTests(SimpleTestCase):
+    def test_production_cookies_secure_even_when_debug_is_set(self):
+        code = 'import MaliciousBot.settings as s; print("OK", s.SESSION_COOKIE_SECURE, s.CSRF_COOKIE_SECURE)'
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('SESSION_COOKIE_SECURE', 'CSRF_COOKIE_SECURE')}
+        env.update({'RENDER': '1', 'SECRET_KEY': 'y' * 50, 'DEBUG': 'True'})
+        result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, env=env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('OK True True', result.stdout)

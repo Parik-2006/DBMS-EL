@@ -13,8 +13,12 @@ Usage:
 
 import os
 
+# Set to '' rather than removed: MaliciousBot.settings loads .env with setdefault(), so a
+# removed variable would be re-read from a developer's real .env (live MongoDB URI, API keys).
 for _name in ('MONGODB_URI', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'THREATFOX_API_KEY',
-              'URLHAUS_API_KEY', 'ABUSEIPDB_API_KEY', 'FALLBACK_SERVICE_TOKEN', 'RENDER', 'PRODUCTION'):
+              'URLHAUS_API_KEY', 'ABUSEIPDB_API_KEY', 'FALLBACK_SERVICE_TOKEN'):
+    os.environ[_name] = ''
+for _name in ('RENDER', 'PRODUCTION'):
     os.environ.pop(_name, None)
 os.environ.setdefault('MYSQL_HOST', 'localhost')
 # AI providers and external threat intelligence are disabled outright: tests use

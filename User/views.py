@@ -231,11 +231,18 @@ def train_model():
             return True
         return _do_train_model()
 
+from django.conf import settings as _dj_settings  # noqa: E402
+
+DATASET_PATH = os.path.join(_dj_settings.BASE_DIR, 'static', 'dataset', 'Phishing.csv')
+
+
 def _do_train_model():
     global pipeline, model_trained
     try:
         # Load and preprocess data
-        urls_data = pd.read_csv(r'static/dataset/Phishing.csv')
+        # Anchored to the project directory: a relative path made training (and so the
+        # whole Primary Analysis) fail whenever the process ran from another directory.
+        urls_data = pd.read_csv(DATASET_PATH)
         urls_data["url_type"] = urls_data["type"].replace({
             'benign': 0,
             'defacement': 1,

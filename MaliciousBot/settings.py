@@ -310,7 +310,8 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 # ---------------------------------------------------------------------------
 # Phase 1 security hardening
 # ---------------------------------------------------------------------------
-_secure_cookie_default = not DEBUG
+# Production runtimes are HTTPS-only: cookies stay Secure there even if DEBUG is (mis)set.
+_secure_cookie_default = (not DEBUG) or is_production_runtime()
 SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', _secure_cookie_default)
 CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', _secure_cookie_default)
 SESSION_COOKIE_HTTPONLY = True

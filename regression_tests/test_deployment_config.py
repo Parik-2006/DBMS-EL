@@ -63,3 +63,27 @@ class RenderDeploymentConfigTests(SimpleTestCase):
             self.assertFalse(os.environ.get(name), name)
         for alias, cfg in settings.DATABASES.items():
             self.assertTrue(cfg['ENGINE'].endswith('sqlite3'), alias)
+
+
+class PrimaryAnalysisDatasetPathTests(SimpleTestCase):
+    def test_model_trains_when_process_runs_from_another_directory(self):
+        """The 400-URL dataset is located from the project, not from the current directory."""
+        import tempfile
+        from User import views
+        self.assertTrue(os.path.isabs(views.DATASET_PATH))
+        self.assertTrue(os.path.exists(views.DATASET_PATH))
+        saved = (views.pipeline, views.model_trained)
+        cwd = os.getcwd()
+        try:
+            views.pipeline, views.model_trained = None, False
+            with tempfile.TemporaryDirectory() as elsewhere:
+                os.chdir(elsewhere)
+                try:
+                    self.assertTrue(views.train_model())
+                finally:
+                    os.chdir(cwd)
+            self.assertIsNotNone(views.pipeline)
+            self.assertEqual(len(views.pipeline.classes_) if hasattr(views.pipeline, 'classes_')
+                             else len(views.pipeline[-1].classes_), 4)
+        finally:
+            views.pipeline, views.model_trained = saved
