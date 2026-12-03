@@ -2,13 +2,13 @@
 
 ## 1. System Overview
 
-MaliciousBot is an enterprise-grade hybrid malicious URL detection and investigation system that pairs a fast, deterministic Random Forest machine learning pipeline (**PARI**) with a comprehensive, evidence-corroborating deep analysis fallback subsystem (**Nikhil**).
+MaliciousBot is an enterprise-grade hybrid malicious URL detection and investigation system that pairs a fast, deterministic Random Forest machine learning pipeline (**Primary Analysis**) with a comprehensive, evidence-corroborating deep analysis fallback subsystem (**Secondary Deep Analysis**).
 
 ```text
                                   USER URL
                                      │
                                      ▼
-                            PARI / RANDOM FOREST
+                      PRIMARY ANALYSIS / RANDOM FOREST
                                      │
                            Confidence >= 0.75?
                           /                  \
@@ -24,7 +24,7 @@ MaliciousBot is an enterprise-grade hybrid malicious URL detection and investiga
                                       INTELLIGENCE CONTEXT
                                                  │
                                                  ▼
-                                              NIKHIL
+                                      SECONDARY DEEP ANALYSIS
                                                  │
                     ┌────────────────────────────┼────────────────────────────┐
                     ▼                            ▼                            ▼
@@ -62,7 +62,7 @@ MaliciousBot is an enterprise-grade hybrid malicious URL detection and investiga
 
 ---
 
-## 2. PARI Core Machine Learning Pipeline
+## 2. Primary Analysis Core Machine Learning Pipeline
 
 ### 2.1 Baseline Dataset & Model Training
 - **Dataset**: `static/dataset/Phishing.csv` (balanced baseline containing Benign, Defacement, Phishing, Malware samples).
@@ -74,7 +74,7 @@ MaliciousBot is an enterprise-grade hybrid malicious URL detection and investiga
   - `3`: Malware
 - **Confidence Threshold**: 0.75 (predictions with maximum class probability $\ge 0.75$ are classified as `CONFIDENT`; $< 0.75$ are routed to `UNCERTAIN` for deep fallback analysis).
 
-### 2.2 Exact 10 PARI Feature Extractors
+### 2.2 Exact 10 Primary Analysis Feature Extractors
 The 10 feature extractors are implemented in `MLPredictionService.extract_pari_features(url)` and persisted to MySQL table `pari_scan_features`:
 1. `url_len`: Length of URL string after stripping protocol prefixes and `www.`.
 2. `letters_count`: Number of alphabetic characters (`isalpha()`) in the URL.
@@ -91,7 +91,7 @@ The 10 feature extractors are implemented in `MLPredictionService.extract_pari_f
 
 ## 3. Historical Intelligence & Context Feeding
 
-Before deep analysis begins, `HistoricalIntelligenceService` queries MySQL historical data to provide Nikhil with bounded historical context:
+Before deep analysis begins, `HistoricalIntelligenceService` queries MySQL historical data to provide Secondary Deep Analysis with bounded historical context:
 1. **Exact URL History**: Prior occurrences, first seen, last seen, classification history.
 2. **Domain Profile**: Prior scan counts, distinct URLs on domain, mixed history status, repeated threat indicators.
 3. **Exclusion of Active Scan**: Strict `exclude_scan_id` ensuring a scan never evaluates against itself.
@@ -100,7 +100,7 @@ Before deep analysis begins, `HistoricalIntelligenceService` queries MySQL histo
 
 ---
 
-## 4. Nikhil Deterministic Fallback & Collectors
+## 4. Secondary Deep Analysis Deterministic Fallback & Collectors
 
 1. **Webpage / DOM Analyzer (`WebpageAnalyzer`)**: Fetches HTML safely, detects password forms, cross-domain form targets, hidden iframes/content, eval-style scripts, executable download links and defacement/credential phrases. Since Phase 1 every fetch goes through the SSRF-safe outbound policy (`User/security/outbound.py`, DNS-pinned, per-hop redirect validation).
 2. **Network / DNS / SSL Analyzer (`NetworkAnalyzer`)**: Resolves IP addresses, reverse DNS, and inspects SSL/TLS certificates.
@@ -140,8 +140,21 @@ The DBMS Intelligence reporting layer in `User/services/dbms_reporting_service.p
 8. Threat indicator co-occurrence
 9. Domain intelligence profile
 10. Mixed-history domains
-11. Suspicious PARI feature combinations
+11. Suspicious Primary Analysis feature combinations
 12. SQL_HISTORY collector usage
 13. Evidence provenance reporting
 14. Final risk distribution
 15. Full scan investigation summary
+
+## Investigation reliability (integrated 2026-12-03)
+* **Execution model:** SECONDARY DEEP ANALYSIS collectors (webpage, network, visual, threat intelligence) run on a
+  process-wide bounded thread pool (`SECONDARY_ANALYSIS_WORKERS`, default 8). Each collector has its own limit,
+  measured from submission, inside the overall budget `NIKHIL_MAX_SECONDS` (45 s). Threat intelligence starts as
+  soon as network evidence (resolved IP) is available; reverse DNS overlaps the HEAD request and TLS inspection.
+* **Deadlines:** page bodies are read against a total deadline (8 s); DNS and reverse DNS are bounded per call;
+  Playwright launch 10 s; at most `VISUAL_MAX_CONCURRENT` screenshots at a time. No process-global socket timeout.
+* **Completeness:** collector statuses and timings are recorded; an incomplete investigation cannot be Benign
+  (it becomes Unknown / needs review).
+* **Privacy:** targets go to external TI/LLM providers only if verifiably public (fail closed).
+* **Idempotency:** one scan per form submission, across gunicorn workers, via the shared database cache.
+See `docs/INVESTIGATION_RELIABILITY_REPORT.md`.

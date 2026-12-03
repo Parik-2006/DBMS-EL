@@ -19,14 +19,14 @@
 
 ### 0.2 Exactly which code was analysed (critical)
 
-The repository has several branches. **The code that implements PARI, Nikhil, MySQL and MongoDB is not on the locally checked-out branch.**
+The repository has several branches. **The code that implements Primary Analysis, Secondary Deep Analysis, MySQL and MongoDB is not on the locally checked-out branch.**
 
 | Ref | Commit | Date (IST) | What it contains |
 |---|---|---|---|
-| **local `main` (checked out in `P:\AIML EL\diploma-project`)** | `d8ec6a50d545a6b1a6b67318dd4965fa51164711` | 2026-08-30 | **Old baseline only:** one Django app; RF trained on 400 URLs; one table `User_maliciousbot`; SQLite/Postgres. **No PARI services, Nikhil, MySQL routing, MongoDB, Gemini or FinalClassifier.** It is 28 commits behind `origin/main` (`git rev-list --count main..origin/main`). |
+| **local `main` (checked out in `P:\AIML EL\diploma-project`)** | `d8ec6a50d545a6b1a6b67318dd4965fa51164711` | 2026-08-30 | **Old baseline only:** one Django app; RF trained on 400 URLs; one table `User_maliciousbot`; SQLite/Postgres. **No Primary Analysis services, Secondary Deep Analysis, MySQL routing, MongoDB, Gemini or FinalClassifier.** It is 28 commits behind `origin/main` (`git rev-list --count main..origin/main`). |
 | `origin/master` | `bbed059` | 2026-09-17 | "first commit" snapshot of the baseline. |
-| `origin/parik` | `ffb0a70` | 2026-09-18 | Baseline + first PARI schema (`0004_pari_schema`), `ml_service`, `fallback_service`, `correlation_service`, `api.py`, `PARI.md`. |
-| `origin/nikhil` | `576ebd20ecc16a90618fc490b5d8ce1f6dde4255` | 2026-10-01 | Contains `parik` + full Nikhil fallback, AI providers, threat intel, MongoDB, per-user MySQL databases, migrations 0005–0011, `docs/`. |
+| `origin/parik` | `ffb0a70` | 2026-09-18 | Baseline + first Primary Analysis schema (`0004_pari_schema`), `ml_service`, `fallback_service`, `correlation_service`, `api.py`, `PARI.md`. |
+| `origin/nikhil` | `576ebd20ecc16a90618fc490b5d8ce1f6dde4255` | 2026-10-01 | Contains `parik` + full Secondary Deep Analysis fallback, AI providers, threat intel, MongoDB, per-user MySQL databases, migrations 0005–0011, `docs/`. |
 | **`branch1` ← CURRENT DEVELOPMENT (Phase 1, MaliciousBot 2.0)** | see `git log branch1` | 2026-11-24 | `origin/main @ bfbe4ac` + Phase 1: tenant isolation, SSRF policy, tenant-aliased transactions, API security, hardening. Details: `docs/PHASE1_IMPLEMENTATION.md` and §1.5 below. |
 | **`origin/main` ← baseline analysed in §2–§35** | **`bfbe4ac1fb6aa9718bd68661c1f1fe41c4405a86`** | **2026-10-03** | Merge of `nikhil` + 6 deployment commits: Render + Aiven MySQL TLS, PyMySQL, faster user-DB provisioning, Playwright on Render, a concurrent webpage+network collector, screenshot serving, `User/test_deployment.py`. |
 
@@ -35,21 +35,21 @@ The repository has several branches. **The code that implements PARI, Nikhil, My
 - **Untracked file:** the local working tree also has `CODEBASE_ANALYSIS.md` (untracked, ~98 KB). It is an earlier AI-written analysis of the *old baseline* only and is outdated for the current architecture.
 
 ### 0.3 The 35 required sections
-1 Identity & Executive Summary · 2 Tech Stack · 3 Repository Structure · 4 System Architecture · 5 PARI · 6 Dataset · 7 Features · 8 RF & LR · 9 Training/Evaluation/Inference · 10 Threshold & Routing · 11 Nikhil · 12 Seven Evidence Families · 13 Gemini/LLM · 14 FinalClassifier · 15 End-to-End Workflow · 16 MySQL Schema · 17 MongoDB · 18 MySQL–MongoDB Integration · 19 Backend · 20 Frontend · 21 API Reference · 22 Auth & Security · 23 Diagrams · 24 Research Papers · 25 Verification Matrix · 26 Known Bugs · 27 AIML Academic · 28 DBMS Academic · 29 Novelty · 30 Viva Q&A · 31 Future Work · 32 Code Snippets · 33 File Index · 34 Unresolved Questions · 35 AI-to-AI Summary
+1 Identity & Executive Summary · 2 Tech Stack · 3 Repository Structure · 4 System Architecture · 5 Primary Analysis · 6 Dataset · 7 Features · 8 RF & LR · 9 Training/Evaluation/Inference · 10 Threshold & Routing · 11 Secondary Deep Analysis · 12 Seven Evidence Families · 13 Gemini/LLM · 14 FinalClassifier · 15 End-to-End Workflow · 16 MySQL Schema · 17 MongoDB · 18 MySQL–MongoDB Integration · 19 Backend · 20 Frontend · 21 API Reference · 22 Auth & Security · 23 Diagrams · 24 Research Papers · 25 Verification Matrix · 26 Known Bugs · 27 AIML Academic · 28 DBMS Academic · 29 Novelty · 30 Viva Q&A · 31 Future Work · 32 Code Snippets · 33 File Index · 34 Unresolved Questions · 35 AI-to-AI Summary
 
 ---
 
 ## 1. Project Identity and Executive Summary
 
 **Title:** MaliciousBot – Intelligent Multi-Class Malicious URL Detection Using Machine Learning and Deep Webpage Analysis.
-**Context:** combined AIML Experiential Learning (primary, ~65%) and DBMS Experiential Learning (~35%) project, RV College of Engineering. The README lists the team as *Appu Gowda GC, Bhuvan Raj H, Ajay Kumar P*. The architecture names "PARI" (primary ML + relational layer) and "Nikhil" (fallback deep analysis) correspond to the git branches `parik` and `nikhil`.
+**Context:** combined AIML Experiential Learning (primary, ~65%) and DBMS Experiential Learning (~35%) project, RV College of Engineering. The README lists the team as *Appu Gowda GC, Bhuvan Raj H, Ajay Kumar P*. The architecture names "Primary Analysis" (primary ML + relational layer) and "Secondary Deep Analysis" (fallback deep analysis) correspond to the git branches `parik` and `nikhil`.
 
 ### 1.1 What the system is (verified)
 MaliciousBot is a **Django 5.2 web application**. A logged-in user submits a URL. The system:
 
 1. extracts **10 lexical URL features** and runs a **scikit-learn RandomForestClassifier**. The model is trained at runtime on a **400-URL CSV** (100 each of benign / defacement / phishing / malware);
 2. takes the **maximum class probability** as "confidence". If it is **≥ 0.75**, the RF class is final (`CONFIDENT`);
-3. otherwise (`UNCERTAIN`) it runs the **Nikhil fallback** (in-process and synchronous). Nikhil fetches the page HTML, inspects DNS/TLS, optionally screenshots the page with Playwright, queries **ThreatFox / URLhaus / AbuseIPDB**, checks a hard-coded trusted-domain list and the user's own **MySQL scan history**, runs a regex **prompt-injection detector**, and, if a deterministic **AI gatekeeper** allows it, asks **Gemini** (or OpenRouter) for a structured JSON assessment;
+3. otherwise (`UNCERTAIN`) it runs the **Secondary Deep Analysis fallback** (in-process and synchronous). Secondary Deep Analysis fetches the page HTML, inspects DNS/TLS, optionally screenshots the page with Playwright, queries **ThreatFox / URLhaus / AbuseIPDB**, checks a hard-coded trusted-domain list and the user's own **MySQL scan history**, runs a regex **prompt-injection detector**, and, if a deterministic **AI gatekeeper** allows it, asks **Gemini** (or OpenRouter) for a structured JSON assessment;
 4. a rule-based, additive-score **FinalClassifier** combines this evidence into **Benign / Phishing / Malware / Defacement / Unknown**;
 5. results are stored in a **per-user MySQL database** (`maliciousbot_user_000NNN`, 15 tables) plus a full forensic JSON case in **MongoDB Atlas** (`nikhil_db.deep_analysis_cases`), and rendered in Django templates.
 
@@ -59,8 +59,8 @@ MaliciousBot is a **Django 5.2 web application**. A logged-in user submits a URL
 |---|---|---|
 | "Random Forest **and** Logistic Regression" | Only RF is used. LR is constructed **only if `RandomForest.fit()` raises an exception** (`User/views.py:298-315`). It is never benchmarked, compared or ensembled. Unscaled LR would score ~54% test accuracy. Even if LR were used, `Prediction.model_name` is hard-coded to `'RandomForest'`. | VERIFIED-CODE + RUNTIME |
 | "Ten URL-based extracted features" | Exactly 10 columns are passed, and training and inference order match. However: **`url_region` is constant** (always `"Global"`), **`have_ip` is 0 for all 400 rows**, **`secure_http` is ~1% for every class** (all three have 0 importance), and the top feature **`abnormal_url` effectively means "URL string starts with a scheme"**. That is an artefact of how the CSV was formatted (100% of defacement URLs have `http://`, only 12% of benign do). | RUNTIME |
-| "75% confidence threshold for fallback" | `confidence = max(predict_proba)`, uncalibrated. Rule: `is_confident = confidence >= threshold`. Threshold comes from env `PARI_CONFIDENCE_THRESHOLD`, default `0.75` (`User/services/__init__.py:4`). Exactly 0.75 counts as confident. **Only ~29% of held-out URLs reach 0.75**, so ~71% go to Nikhil. `https://www.google.com` gets 43.5% "Phishing" and is routed to Nikhil. | CODE + RUNTIME |
-| "PARI primary engine" | PARI's prediction is stored but has **zero weight** in the final decision for uncertain scans. `FinalClassifier` never scores `initial_prediction`; it only appears in one summary string. In practice **the rule-based FinalClassifier is the main classifier for most URLs.** | CODE + RUNTIME (S15) |
+| "75% confidence threshold for fallback" | `confidence = max(predict_proba)`, uncalibrated. Rule: `is_confident = confidence >= threshold`. Threshold comes from env `PARI_CONFIDENCE_THRESHOLD`, default `0.75` (`User/services/__init__.py:4`). Exactly 0.75 counts as confident. **Only ~29% of held-out URLs reach 0.75**, so ~71% go to Secondary Deep Analysis. `https://www.google.com` gets 43.5% "Phishing" and is routed to Secondary Deep Analysis. | CODE + RUNTIME |
+| "Primary Analysis primary engine" | Primary Analysis' prediction is stored but has **zero weight** in the final decision for uncertain scans. `FinalClassifier` never scores `initial_prediction`; it only appears in one summary string. In practice **the rule-based FinalClassifier is the main classifier for most URLs.** | CODE + RUNTIME (S15) |
 | "Seven evidence families" | The code has **three different, incompatible family lists** (see §12): 6 collectors in the orchestrator; 8 scoring labels in FinalClassifier (`URL_LEGITIMACY, WEBPAGE, TEXT, NETWORK, THREAT_INTEL, SQL_CORRELATION, PROMPT_INJECTION, AI`); 7 MySQL summary families (`WEBPAGE, NETWORK, VISUAL, THREAT_INTELLIGENCE, PROMPT_INJECTION, SQL_HISTORY, TRUSTED_DOMAIN`). FinalClassifier is an aggregator, not a family. | CODE |
 | "Deterministic FinalClassifier" | `FinalClassifier.classify` is a pure deterministic function of its input dict. The **pipeline** is not deterministic, because its inputs come from live HTTP, DNS, TLS, third-party threat intel, the LLM, and the user's evolving history. | CODE |
 | "Gemini/LLM advisory only" | Not purely advisory. A successful AI assessment adds up to **+1.5** points **and an extra "AI" family**. Verified effects: **turned "Unknown" into "Confirmed Phishing"** (S11) and **turned "Phishing" into "Unknown"** (S12). The AI cannot directly set the label, but it can be the deciding vote. | RUNTIME |
@@ -86,6 +86,16 @@ MaliciousBot is a **Django 5.2 web application**. A logged-in user submits a URL
 7. The admin dashboard is empty (template variable `mb` vs context `data`). History rows can silently disappear (undefined `logger` in `views.data`).
 8. **Worst-case deep analysis exceeds gunicorn's default 30 s worker timeout** (no `--timeout` in `render.yaml`). A killed worker leaves the scan `UNCERTAIN`, with Mongo written and MySQL not.
 
+### 1.6 Integration status (2026-12-03) — read this first
+`main`, `branch1`, `branch2` and `fix/investigation-reliability` now point at one integrated commit: Phase 1 (§1.5)
+plus the investigation-reliability fixes (`docs/INVESTIGATION_RELIABILITY_REPORT.md`). **Phase 2 is not implemented**;
+`branch2` is only its starting point. Superseded statements elsewhere in this document: deep analysis no longer
+waits ~30 s per scan for an unreachable MongoDB (shared client + back-off); duplicate submissions no longer create
+duplicate scans; an incomplete investigation is never Benign; `SECONDARY_ANALYSIS_MAX_SECONDS` is not used
+(`NIKHIL_MAX_SECONDS` is). MongoDB Atlas was not verified live (development network blocks TCP 27017). Tests:
+`python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (199) and
+`python manage.py test User.test_deployment` (78). Full details: `docs/COMPLETE_INTEGRATION_REPORT.md`.
+
 ### 1.5 Phase 1 on `branch1` (implemented and locally verified)
 
 | Area | What changed (branch1) | Verification |
@@ -98,7 +108,7 @@ MaliciousBot is a **Django 5.2 web application**. A logged-in user submits a URL
 | Hardening | Fail-closed `SECRET_KEY`; secure cookies, HTTPS redirect, HSTS, CSP, X-Frame DENY; password validators; generic auth errors; Gemini key in header; redacted logs; least-privilege tenant grants; safe `migrate_sqlite_to_mysql.py` | tests |
 | Bugs | Admin dashboard (tenant-aware), dropped history rows, stale timeout test, fake "Safe" result, TLS-probe false "untrusted SSL", unused duplicate model, gunicorn `--timeout 120` | tests |
 
-**Unchanged by design:** 10 PARI features (including the label-based `root_domain`/`url_region`), Random Forest config, LR exception fallback, 0.75 threshold, FinalClassifier weights/rules, four classes + Unknown. **Still runtime-unverified:** live MySQL/Aiven migrations and grants, MongoDB Atlas, Playwright Chromium on Render, real TI/AI calls. Tests: `python manage.py test User.tests --settings=MaliciousBot.settings_test` (138) and `python manage.py test User.test_deployment` (78 + 1 externally-connecting test excluded in the analyst's run).
+**Unchanged by design:** 10 Primary Analysis features (including the label-based `root_domain`/`url_region`), Random Forest config, LR exception fallback, 0.75 threshold, FinalClassifier weights/rules, four classes + Unknown. **Still runtime-unverified:** live MySQL/Aiven migrations and grants, MongoDB Atlas, Playwright Chromium on Render, real TI/AI calls. Tests: `python manage.py test User.tests --settings=MaliciousBot.settings_test` (138) and `python manage.py test User.test_deployment` (78 + 1 externally-connecting test excluded in the analyst's run).
 
 ---
 
@@ -141,7 +151,7 @@ diploma-project/
 ├── docs/
 │   ├── ARCHITECTURE.md               Architecture narrative (some claims contradict code: RF n_estimators=100/max_depth=10, dHash, etc.)
 │   ├── DATABASE.md                   Table catalogue + 10 demo SQL queries (mostly accurate for tables; some "written by" claims false)
-│   ├── NIKHIL.md                     Fallback narrative (several unimplemented features claimed: MX records, cert age, dHash, brand mismatch, "top 10,000 domains")
+│   ├── SECONDARY DEEP ANALYSIS.md                     Fallback narrative (several unimplemented features claimed: MX records, cert age, dHash, brand mismatch, "top 10,000 domains")
 │   ├── VERIFICATION.md               Claims 237/237 tests pass + live E2E results; test files are git-ignored (unverifiable)
 │   └── RENDER_AIVEN_DEPLOYMENT.md    Deployment runbook (Render + Aiven + Atlas), suggests gunicorn --timeout 120 (not applied)
 ├── MaliciousBot/                     Django PROJECT package
@@ -166,11 +176,11 @@ diploma-project/
 │   ├── management/commands/
 │   │   ├── import_baseline_urls.py   Loads Phishing.csv into pari_domain/pari_url (source=BASELINE) — lands in guest_db (no user context)
 │   │   └── bootstrap_user_db.py      CLI: create + fast-bootstrap a user's DB and registry row
-│   ├── migrations/0001…0011          Schema history (0004 PARI core schema … 0011 final decision + provenance columns)
+│   ├── migrations/0001…0011          Schema history (0004 PRIMARY ANALYSIS core schema … 0011 final decision + provenance columns)
 │   └── services/
 │       ├── __init__.py               CONFIDENCE_THRESHOLD (env PARI_CONFIDENCE_THRESHOLD, default 0.75) + getter/setter
 │       ├── ml_service.py             MLPredictionService: 10-feature extraction, predict, confidence routing, persist Prediction/ScanFeatures/confident FinalDecision
-│       ├── fallback_service.py       FallbackIntegrationService: validate + persist Nikhil result into 6 MySQL tables; indicator provenance mapping
+│       ├── fallback_service.py       FallbackIntegrationService: validate + persist Secondary Deep Analysis result into 6 MySQL tables; indicator provenance mapping
 │       ├── historical_intelligence_service.py  SQL history (exact URL / domain / IP), domain profile
 │       ├── correlation_service.py    Domain correlation queries for /api/correlation/* (one method references a non-existent field)
 │       ├── indicator_intelligence_service.py   Indicator analytics (NOT wired to any view/API)
@@ -218,8 +228,8 @@ diploma-project/
 | Presentation | Django templates (`predict.html` 4-stage report, `data.html` history, `adminhome.html`), Bootstrap/jQuery |
 | Request plumbing | `SecurityMiddleware` → WhiteNoise → Session → Common → CSRF → Auth → **`UserDatabaseMiddleware`** (sets per-request DB alias) → Messages → XFrame |
 | Controllers | `User/views.py` (HTML), `User/api.py` (JSON), `User/screenshot_views.py` |
-| PARI (primary ML) | `views.train_model` (in-memory RF), `services/ml_service.MLPredictionService`, threshold in `services/__init__` |
-| Nikhil (fallback) | `NikhilService` → `FallbackOrchestrator` → collectors (webpage, network, visual, TI, trusted domain, prompt injection) → `AIAnalyzer` (gatekeeper, normaliser, Gemini/OpenRouter) → `FinalClassifier` |
+| Primary Analysis (primary ML) | `views.train_model` (in-memory RF), `services/ml_service.MLPredictionService`, threshold in `services/__init__` |
+| Secondary Deep Analysis (fallback) | `NikhilService` → `FallbackOrchestrator` → collectors (webpage, network, visual, TI, trusted domain, prompt injection) → `AIAnalyzer` (gatekeeper, normaliser, Gemini/OpenRouter) → `FinalClassifier` |
 | Persistence integration | `FallbackIntegrationService` (MySQL writes), `MongoDBRepository` (Mongo upserts) |
 | Data | MySQL: `maliciousbot_core` (auth, sessions, admin, registry), `maliciousbot_guest`, `maliciousbot_user_NNNNNN` (app tables); MongoDB: `nikhil_db.deep_analysis_cases`; filesystem: `media/screenshots/*.png` |
 | External | Target websites (HTTP/DNS/TLS/Chromium), ThreatFox, URLhaus, AbuseIPDB, Gemini, OpenRouter |
@@ -230,7 +240,7 @@ diploma-project/
 flowchart TB
   U["User browser"] -->|"POST /predict (session + CSRF)"| MW["UserDatabaseMiddleware<br/>select DB alias"]
   MW --> V["views.predict"]
-  V --> PARI["PARI: MLPredictionService<br/>10 URL features + RandomForest"]
+  V --> PARI["Primary Analysis: MLPredictionService<br/>10 URL features + RandomForest"]
   PARI -->|"max proba >= 0.75"| CONF["CONFIDENT path"]
   PARI -->|"max proba < 0.75"| NK["NikhilService (synchronous)"]
   NK --> ORC["FallbackOrchestrator"]
@@ -253,9 +263,9 @@ flowchart TB
 
 ---
 
-## 5. Complete PARI Primary AIML Implementation
+## 5. Complete Primary Analysis Primary AIML Implementation
 
-PARI is not a single class. It consists of:
+Primary Analysis is not a single class. It consists of:
 
 | Piece | Location | Role |
 |---|---|---|
@@ -266,7 +276,7 @@ PARI is not a single class. It consists of:
 | Threshold | `User/services/__init__.py:4-13` | `CONFIDENCE_THRESHOLD = float(os.environ.get('PARI_CONFIDENCE_THRESHOLD','0.75'))`; `set_confidence_threshold()` exists but is never called. |
 | Handoff contract | `ml_service.create_fallback_handoff` (247-289) | Builds a dict for the external fallback API. **Never called** (the in-process call replaced it). |
 
-### 5.1 PARI control flow (verified, `views.predict` lines 529-731)
+### 5.1 Primary Analysis control flow (verified, `views.predict` lines 529-731)
 1. `url = request.POST['url'].strip()`. The only validation is non-empty plus `user.is_authenticated`, else redirect to `/login`.
 2. If `not model_trained`, call `train_model()`, then flash "Training model on first request…".
 3. `pri_domain = extract_root_domain(url)` → `Domain.get_or_create(domain_name=pri_domain, defaults={'tld': os.path.splitext(pri_domain)[1] or None})` (`views.py:592`). The tld is always `None`, because a tldextract label has no dot.
@@ -299,7 +309,7 @@ PARI is not a single class. It consists of:
 
 ---
 
-## 7. URL Feature Engineering (the exact 10 PARI features)
+## 7. URL Feature Engineering (the exact 10 Primary Analysis features)
 
 Training column order (`views._do_train_model`, verified at runtime) == inference order (`MLPredictionService.PARI_FEATURE_NAMES`, `ml_service.py:23-34`) == `pari_scan_features` columns. Inference passes a pandas DataFrame with the same column names, so the order is guaranteed. Transformations are identical: the same functions are imported from `views`.
 
@@ -320,7 +330,7 @@ Training column order (`views._do_train_model`, verified at runtime) == inferenc
 
 **Feature importances (analyst reproduction):** abnormal_url 0.249, special_chars_count 0.238, url_len 0.164, letters_count 0.160, digits_count 0.120, root_domain 0.069, shortened 0.001, secure_http 0.000, have_ip 0.000, url_region 0.000. **Effectively 6 informative features.**
 
-> A **separate, unrelated** set of URL "legitimacy" features is computed later by Nikhil (`trusted_domains.extract_url_features`): entropy, subdomain depth, suspicious tokens, punycode, unusual TLD, ports, etc. Those feed FinalClassifier, **not** the RF.
+> A **separate, unrelated** set of URL "legitimacy" features is computed later by Secondary Deep Analysis (`trusted_domains.extract_url_features`): entropy, subdomain depth, suspicious tokens, punycode, unusual TLD, ports, etc. Those feed FinalClassifier, **not** the RF.
 
 ---
 
@@ -406,10 +416,10 @@ Note `risk_score` is a heuristic transform of max-probability, **not** a calibra
 
 | URL [HYPOTHETICAL] | 10 features | Probabilities (B/D/P/M) | RF class | Route |
 |---|---|---|---|---|
-| `https://www.google.com` | [10,17,0,5,0,1,1,0,32604616,83981562] | .127/.353/.435/.085 | **Phishing** 0.435 | UNCERTAIN → Nikhil |
-| `http://192.168.10.5/login/verify.php` | [29,18,9,9,0,1,0,1,…] | .122/.467/.301/.110 | Defacement 0.467 | → Nikhil |
-| `paypal-account-verify.tk/signin` | [31,27,0,4,0,0,0,0,…] | .689/.016/.246/.049 | **Benign** 0.689 | → Nikhil |
-| `https://example.com/index.html` | [22,24,0,6,0,1,1,0,…] | .150/.470/.331/.049 | Defacement 0.470 | → Nikhil |
+| `https://www.google.com` | [10,17,0,5,0,1,1,0,32604616,83981562] | .127/.353/.435/.085 | **Phishing** 0.435 | UNCERTAIN → Secondary Deep Analysis |
+| `http://192.168.10.5/login/verify.php` | [29,18,9,9,0,1,0,1,…] | .122/.467/.301/.110 | Defacement 0.467 | → Secondary Deep Analysis |
+| `paypal-account-verify.tk/signin` | [31,27,0,4,0,0,0,0,…] | .689/.016/.246/.049 | **Benign** 0.689 | → Secondary Deep Analysis |
+| `https://example.com/index.html` | [22,24,0,6,0,1,1,0,…] | .150/.470/.331/.049 | Defacement 0.470 | → Secondary Deep Analysis |
 
 These show the scheme artefact: a typed `https://` pushes legitimate sites away from Benign, while a scheme-less phishing-looking URL leans Benign.
 
@@ -426,12 +436,12 @@ These show the scheme artefact: a typed `https://` pushes legitimate sites away 
 | Below 0.75 | `Scan.status='UNCERTAIN'` → `NikhilService().analyze_uncertain_url({...})`, called **synchronously inside the HTTP request** (`views.py:653`) → `FallbackIntegrationService.process_fallback_result(result)` (`views.py:664`) → `Scan.status='COMPLETED'` |
 | Handoff payload | `{'scan_id', 'url', 'initial_prediction', 'initial_confidence', 'scan_status':'UNCERTAIN', 'pari_features'}` |
 | Probability vs calibrated confidence | RF `predict_proba` = average of per-tree leaf class frequencies. It is **not calibrated**: no `CalibratedClassifierCV`, no reliability analysis. "75% confidence" ≠ "75% chance of being correct". The analyst measured 85.7% accuracy among ≥0.75 predictions on n=35. |
-| Practical effect | ~71% of URLs are routed to Nikhil, so the FinalClassifier, not the RF, labels most scans. |
+| Practical effect | ~71% of URLs are routed to Secondary Deep Analysis, so the FinalClassifier, not the RF, labels most scans. |
 | External-API variant | `/api/fallback/uncertain-scans/` + `/api/fallback/result/` support an out-of-process fallback worker, but the in-process path already marks scans `COMPLETED`, so the queue is normally empty. |
 
 ---
 
-## 11. Complete Nikhil Secondary Analysis
+## 11. Complete Secondary Deep Analysis Secondary Analysis
 
 ### 11.1 Call chain (verified)
 ```
@@ -447,12 +457,12 @@ views.predict (views.py:653)
      │    └─ MongoDBRepository().store_evidence(evidence_data)  → upsert #1   (line 203)
      ├─ FinalClassifier.classify(initial_prediction, initial_confidence, evidence_data)
      ├─ evidence_data += corroboration, final_analysis → MongoDBRepository().store_evidence → upsert #2
-     └─ returns the "PARI contract" dict (scan_id, analysis_status='COMPLETED', final_classification, risk_level,
+     └─ returns the "PRIMARY ANALYSIS contract" dict (scan_id, analysis_status='COMPLETED', final_classification, risk_level,
         risk_score, evidence_summary, threat_indicators, mongo_document_reference, original_prediction,
         original_confidence, evidence_breakdown, corroboration, module_statuses, ai_display,
         threat_intel_display, evidence_data)
 ```
-- **Concurrency:** on `origin/main`, webpage and network run in two threads in parallel; everything else is sequential. On `origin/nikhil` everything is sequential. Nothing is asynchronous: the user's HTTP request blocks until Nikhil finishes.
+- **Concurrency:** on `origin/main`, webpage and network run in two threads in parallel; everything else is sequential. On `origin/nikhil` everything is sequential. Nothing is asynchronous: the user's HTTP request blocks until Secondary Deep Analysis finishes.
 - **Time budget:** `MAX_TOTAL_SECONDS = 60` (line 36) is only checked once, before AI. There is no hard global timeout.
 - **Rough worst case [INFERENCE]:** page 8 s + TLS/DNS/HEAD overlapping + Playwright ~12 s + launch + TI ≤ 5 calls × 5 s + AI 2 × 15 s → can exceed 60 s. gunicorn's default 30 s worker timeout can kill the request.
 - **Fault tolerance:** each collector is wrapped in try/except and returns a status dict (`ERROR`, `TIMEOUT`, `FAILED`, `SKIPPED`, `UNAVAILABLE`, …). Collector failure never aborts the scan.
@@ -759,8 +769,8 @@ sequenceDiagram
 | Conflicting evidence | `Unknown`, MEDIUM 0.50, `decision_status=NEEDS_REVIEW` |
 
 ### 15.4 Worked examples ([HYPOTHETICAL]; numbers follow the verified rules)
-1. **Benign:** `https://docs.python.org/3/` → RF likely below 0.75 (scheme artefact) → Nikhil. Clean HTML (+2.0 WEBPAGE), TLS verified (+1.5 NETWORK), DNS (+0.5), normal URL (+0.5), trusted (`docs.python.org` is listed, +2.0 URL_LEGITIMACY) → Benign 6.5 with 3 families → **Benign, LOW, risk 0.05**.
-2. **Phishing:** `http://secure-login-verify.xyz/account/signin` → Nikhil. Page has a password form posting to another domain (+2.5 +3.5 WEBPAGE). Tokens login/verify/secure/account/signin ≥3 (+2.0), credential path (+1.5), unusual TLD .xyz (+1.0) (URL_LEGITIMACY). Self-signed TLS (+1.5 NETWORK). Phishing 12.0 with 3 families → **Phishing, CRITICAL, risk 0.95**.
+1. **Benign:** `https://docs.python.org/3/` → RF likely below 0.75 (scheme artefact) → Secondary Deep Analysis. Clean HTML (+2.0 WEBPAGE), TLS verified (+1.5 NETWORK), DNS (+0.5), normal URL (+0.5), trusted (`docs.python.org` is listed, +2.0 URL_LEGITIMACY) → Benign 6.5 with 3 families → **Benign, LOW, risk 0.05**.
+2. **Phishing:** `http://secure-login-verify.xyz/account/signin` → Secondary Deep Analysis. Page has a password form posting to another domain (+2.5 +3.5 WEBPAGE). Tokens login/verify/secure/account/signin ≥3 (+2.0), credential path (+1.5), unusual TLD .xyz (+1.0) (URL_LEGITIMACY). Self-signed TLS (+1.5 NETWORK). Phishing 12.0 with 3 families → **Phishing, CRITICAL, risk 0.95**.
 3. **Malware:** `http://203.0.113.7:8080/update/setup.exe.html` page linking to `/files/setup.exe` → SUSPICIOUS_DOWNLOAD (+4.0 WEBPAGE), IP host (+1.0 URL, +1.5 NETWORK), suspicious port 8080 (+1.0 URL_LEGITIMACY→Malware) → Malware 7.5 with 3 families → **Malware, CRITICAL**.
 4. **Defacement:** `http://smallshop.example/` whose page says "Hacked by X — greetz to Y" inside a `display:none` banner → DEFACEMENT_TEXT (+3.5 TEXT) + HIDDEN_CONTENT (+0.5, also +0.5 Phishing). If port 443 is closed, the TLS probe errors while `ssl.verified` keeps its initial `False`, so FinalClassifier adds "untrusted SSL" +1.5 Phishing (NETWORK) and withholds the DNS +0.5 Benign. Totals: Defacement 4.0 (1 family), Phishing 2.0, Benign 0.5 (normal URL) → no conflict (second ≤ 2.0) → **Defacement, HIGH, 0.80**. With a valid TLS certificate instead, Benign = 2.5; the gap 4.0−2.5 = 1.5 > 1.0, so there is no conflict and the result is still Defacement (= verified S7). Without the hidden-banner bonus (3.5 only), the rule `score ≥ 4.0 for 1 family` fails → **Unknown** (see S6).
 
@@ -842,7 +852,7 @@ erDiagram
   PARI_URL ||--o{ PARI_SCAN : "scanned in"
   PARI_SCAN ||--o| PARI_PREDICTION : "initial RF"
   PARI_SCAN ||--o| PARI_SCAN_FEATURES : "10 features"
-  PARI_SCAN ||--o| PARI_SCAN_FALLBACK : "Nikhil result"
+  PARI_SCAN ||--o| PARI_SCAN_FALLBACK : "Secondary Deep Analysis result"
   PARI_SCAN ||--o{ PARI_EVIDENCE_SUMMARY : "<=7 families"
   PARI_SCAN ||--o| PARI_AI_EVIDENCE : "AI summary"
   PARI_SCAN ||--o| PARI_FINAL_DECISION : "authoritative"
@@ -1083,7 +1093,7 @@ flowchart LR
 `UserDatabaseMiddleware` (origin/main): `/health` and `/status` → `guest_db` without provisioning. Authenticated → `ensure_user_database(user)`: fast path when the registry row is active (one core query + update `last_used_at`); otherwise a per-user `threading.Lock`, CREATE DATABASE if absent, bootstrap or reconcile, registry upsert. Anonymous → `guest_db` (DB existence checked once per process). The alias is stored in a `contextvars.ContextVar` and reset after the response. **Every app ORM call in the request goes to that DB** through the router, including Django admin pages.
 
 ### 19.2 Services layer
-Static-method service classes (`MLPredictionService`, `FallbackIntegrationService`, `HistoricalIntelligenceService`, `CorrelationService`, `IndicatorIntelligenceService`, `EvidenceExplainabilityService`, `DBMSReportingService`) and instance-based Nikhil classes. No dependency injection; lazy imports inside functions avoid circular imports.
+Static-method service classes (`MLPredictionService`, `FallbackIntegrationService`, `HistoricalIntelligenceService`, `CorrelationService`, `IndicatorIntelligenceService`, `EvidenceExplainabilityService`, `DBMSReportingService`) and instance-based Secondary Deep Analysis classes. No dependency injection; lazy imports inside functions avoid circular imports.
 
 ### 19.3 Process model
 gunicorn sync workers (default 1 worker on Render's start command, 30 s timeout). The model and Mongo fallback cache are per process. Deep analysis blocks the worker.
@@ -1199,7 +1209,7 @@ All API views are plain Django function views returning `JsonResponse`; there is
 **[UNAVAILABLE]** No image, PDF, draw.io, PlantUML or Mermaid file for the overall architecture, AIML pipeline, DFD Level 0/1/3, Chen ER diagram or database-integration architecture exists in any branch (`main`, `master`, `parik`, `nikhil`, `origin/main`) or in `P:\AIML EL`. The only "diagrams" are ASCII box drawings in `docs/ARCHITECTURE.md` and `docs/DATABASE.md`.
 
 **Discrepancies between those ASCII diagrams and the code:**
-- ARCHITECTURE.md shows "MYSQL HISTORICAL INTELLIGENCE CONTEXT" *before* Nikhil's collectors. In code it is executed *inside* the threat-intel step.
+- ARCHITECTURE.md shows "MYSQL HISTORICAL INTELLIGENCE CONTEXT" *before* Secondary Deep Analysis' collectors. In code it is executed *inside* the threat-intel step.
 - It shows MongoDB written before the AI gatekeeper. True for upsert #1, but there is a second upsert after classification.
 - It shows "TRUSTED" as a peer collector. It is actually merged into the TI dict.
 - It omits that the RF prediction is ignored by the classifier.
@@ -1224,10 +1234,10 @@ flowchart LR
   RF --> PRED
   PRED --> CONF{"max proba >= 0.75?"}
   CONF -->|"yes"| FINAL1["final = RF class"]
-  CONF -->|"no"| NIK["Nikhil + FinalClassifier"]
+  CONF -->|"no"| NIK["Secondary Deep Analysis + FinalClassifier"]
 ```
 
-**PARI → Nikhil workflow:**
+**Primary Analysis → Secondary Deep Analysis workflow:**
 ```mermaid
 flowchart TB
   S["Scan UNCERTAIN"] --> O["FallbackOrchestrator"]
@@ -1310,7 +1320,7 @@ A "DFD Level 3" would decompose process 3 into the sub-processes listed in §11.
 
 | Paper (as named in the brief) | Available? | Title / authors / venue / method / dataset / findings | Ideas visibly reflected in code (concept-level only, **not** an adoption claim) |
 |---|---|---|---|
-| PhishSense | UNAVAILABLE | Cannot be stated without the paper | Lexical URL features + ML classification (PARI) |
+| PhishSense | UNAVAILABLE | Cannot be stated without the paper | Lexical URL features + ML classification (Primary Analysis) |
 | Graph-Based Phishing URL Detection | UNAVAILABLE | — | No graph model exists; the closest is relational indicator co-occurrence SQL (`DBMSReportingService.get_threat_indicator_cooccurrence`) |
 | Phishing Hunter | UNAVAILABLE | — | Webpage DOM heuristics (password/cross-domain forms) |
 | Shielding Cyberspace | UNAVAILABLE | — | Multi-source evidence corroboration (generic) |
@@ -1382,7 +1392,7 @@ To complete this section, the papers (PDF or citation) must be supplied. The rig
 ### 25.3 Documentation vs implementation conflicts
 | Doc claim | Reality |
 |---|---|
-| README: SQLite, 80/20 split, RF only | MySQL; 70/30; Nikhil + AI |
+| README: SQLite, 80/20 split, RF only | MySQL; 70/30; Secondary Deep Analysis + AI |
 | ARCHITECTURE: RF 100 trees, depth 10 | 50 trees, depth 15, min_split 10, min_leaf 5 |
 | ARCHITECTURE/NIKHIL: perceptual hash, MX, cert < 14 days, brand mismatch, credit-card fields, fake login overlays, "top 10,000 domains", PI "strips/neutralises" | Not implemented / 44 domains / detection only |
 | NIKHIL: "ThreatFox/URLhaus confirmed match → immediate threat classification" | False. A URLhaus hit alone on a clean, valid-TLS page → **Unknown** (S9) |
@@ -1455,8 +1465,8 @@ To complete this section, the papers (PDF or citation) must be supplied. The rig
 | False positive (security) | Benign flagged malicious: user friction, alert fatigue | 13/37 benign test URLs |
 | False negative (security) | Malicious passed as benign: the dangerous error | 1/83 malicious test URLs predicted Benign |
 | Predicted probability vs calibrated confidence | RF probabilities are vote shares, not calibrated likelihoods; calibration (Platt/isotonic) maps them to true correctness rates | Threshold 0.75 on raw max-probability; empirically 85.7% accurate above it on n=35 |
-| Confidence threshold / selective prediction | Abstain when unsure and defer to a second stage | ≥0.75 accept; else defer to Nikhil (a "reject option" / cascade classifier) |
-| Fallback analysis / cascade | Cheap model first, expensive analysis only when needed | RF (ms) → Nikhil (seconds, network) |
+| Confidence threshold / selective prediction | Abstain when unsure and defer to a second stage | ≥0.75 accept; else defer to Secondary Deep Analysis (a "reject option" / cascade classifier) |
+| Fallback analysis / cascade | Cheap model first, expensive analysis only when needed | RF (ms) → Secondary Deep Analysis (seconds, network) |
 | Evidence corroboration | Require agreement of independent signals before high-confidence verdicts | FinalClassifier families + thresholds (≥2 families for "Confirmed") |
 | Rule-based expert system | Hand-weighted additive scoring | FinalClassifier weights (§14.2): interpretable but uncalibrated |
 | AI advisory analysis | An LLM interprets structured evidence; output constrained to a JSON enum | Gemini; bounded weight ≤1.5 + one family |
@@ -1511,12 +1521,12 @@ To complete this section, the papers (PDF or citation) must be supplied. The rig
 ## 30. Faculty Viva Questions and Answers
 
 ### 30.1 Presentation scripts
-**60-second introduction.** "MaliciousBot classifies a URL as Benign, Phishing, Malware or Defacement. First, PARI extracts ten lexical features and runs a Random Forest trained on 400 labelled URLs. If the top class probability is at least 75%, we accept it. Otherwise the Nikhil engine gathers live evidence: page HTML forms and scripts, DNS and TLS, a screenshot, ThreatFox, URLhaus and AbuseIPDB lookups, the user's own scan history, and a prompt-injection check. Gemini is consulted only when a rule-based gatekeeper finds the evidence ambiguous. A deterministic FinalClassifier scores the evidence by family and returns a verdict, or Unknown when evidence conflicts. Results go to a per-user MySQL database for structured analytics and to MongoDB for the full forensic case."
+**60-second introduction.** "MaliciousBot classifies a URL as Benign, Phishing, Malware or Defacement. First, Primary Analysis extracts ten lexical features and runs a Random Forest trained on 400 labelled URLs. If the top class probability is at least 75%, we accept it. Otherwise the Secondary Deep Analysis engine gathers live evidence: page HTML forms and scripts, DNS and TLS, a screenshot, ThreatFox, URLhaus and AbuseIPDB lookups, the user's own scan history, and a prompt-injection check. Gemini is consulted only when a rule-based gatekeeper finds the evidence ambiguous. A deterministic FinalClassifier scores the evidence by family and returns a verdict, or Unknown when evidence conflicts. Results go to a per-user MySQL database for structured analytics and to MongoDB for the full forensic case."
 
 **3-minute technical explanation (outline).**
 1. The problem: blacklists lag new URLs.
-2. PARI: 10 features, RF with 50 trees, 70/30 split, 0.75 max-probability gate.
-3. Nikhil: parallel webpage+network collectors, then visual, threat intel, history and trusted domains, prompt injection, the gatekeeper and the LLM.
+2. Primary Analysis: 10 features, RF with 50 trees, 70/30 split, 0.75 max-probability gate.
+3. Secondary Deep Analysis: parallel webpage+network collectors, then visual, threat intel, history and trusted domains, prompt injection, the gatekeeper and the LLM.
 4. FinalClassifier: additive weights per class, ≥2 independent families for "Confirmed", ≥4.0 single-family "Probable", conflict → Unknown.
 5. Storage: 15 MySQL tables separating the initial ML, fallback, AI and final decision; a MongoDB case document linked by scan_id.
 6. Measured results and limitations: 73% RF accuracy; the scheme artefact; SSRF and tenant fixes planned.
@@ -1588,7 +1598,7 @@ To complete this section, the papers (PDF or citation) must be supplied. The rig
 - Analyst-review UI that writes `decision_status='OVERRIDDEN'`; expose `DBMSReportingService` and `EvidenceExplainabilityService` through admin-only views; consider shared tables + `tenant_id` (row-level isolation) for scalability.
 
 **Architecture**
-- Move Nikhil to a background worker (Celery/RQ) with status polling (`DEEP_ANALYSIS` state already exists); cache TI results; reuse a single Mongo client; gunicorn `--timeout 120 --threads 4` as the deployment doc suggests.
+- Move Secondary Deep Analysis to a background worker (Celery/RQ) with status polling (`DEEP_ANALYSIS` state already exists); cache TI results; reuse a single Mongo client; gunicorn `--timeout 120 --threads 4` as the deployment doc suggests.
 - Visual analysis: perceptual hashing / logo matching against protected brands; OCR for text rendered as images.
 - Tests: commit `tests_local/`, fix the stale assertion, add FinalClassifier golden tests and SSRF tests.
 
@@ -1768,10 +1778,10 @@ if cursor.fetchone() is None:
 4. **Original diagrams** (system architecture, AIML pipeline, DFD 0/1/3, Chen ER, DB integration) [UNAVAILABLE].
 5. **`tests_local/`** (237 tests claimed): git-ignored, so absent. Results are unverifiable.
 6. **Production configuration:** whether ThreatFox/URLhaus/AbuseIPDB/Gemini keys and `MONGODB_URI` are set on Render; whether a unique index exists on `deep_analysis_cases.scan_id`; the actual gunicorn timeout/workers in the Render dashboard (render.yaml has `autoDeploy: false` and the docs say the dashboard is authoritative).
-7. **Live accuracy of Nikhil/FinalClassifier** on real labelled URLs: never measured anywhere [UNAVAILABLE].
+7. **Live accuracy of Secondary Deep Analysis/FinalClassifier** on real labelled URLs: never measured anywhere [UNAVAILABLE].
 8. **`P:\DBMS EL`**: the README links to `P:/DBMS EL/diploma-project/docs/...`. That folder currently holds only `.kilo` and `.venv` (not inspected further). It may be an older working copy location.
 9. Whether `CODEBASE_ANALYSIS.md` (untracked, local) should be kept. It describes only the old baseline.
-10. Team/ownership split between "PARI" and "Nikhil" vs the README team list. Branch names suggest owners, but this is not documented.
+10. Team/ownership split between "Primary Analysis" and "Secondary Deep Analysis" vs the README team list. Branch names suggest owners, but this is not documented.
 11. Whether the Django admin (`/admin/`) is used operationally, since app models route to the admin user's own DB.
 12. The `origin/*` refs reflect the last local `git fetch`, so the remote may have newer commits than `bfbe4ac`.
 
@@ -1802,15 +1812,15 @@ if cursor.fetchone() is None:
 
 **What it is.** MaliciousBot is a Django 5.2 + MySQL + MongoDB web app for an RVCE AIML+DBMS experiential-learning project. It classifies a submitted URL as Benign/Phishing/Malware/Defacement (or Unknown). **Analyse `origin/main @ bfbe4ac`.** The local `main @ d8ec6a5` is an outdated single-table baseline.
 
-**PARI (primary ML).**
+**Primary Analysis (primary ML).**
 - Ten lexical features (`User/views.py:47-214`) → sklearn RandomForest (50 trees, depth 15, leaf 5, seed 42).
 - Trained lazily per process on `static/dataset/Phishing.csv` (400 URLs, 100/class, 70/30 split).
 - No evaluation, calibration or persistence in code. LogisticRegression exists only as an exception fallback.
 - Reproduced test accuracy is 73.3% (CV 73.3% ± 3.6%).
 - `url_region` is constant, `have_ip`/`secure_http` carry no signal, and the top feature `abnormal_url` actually encodes "URL has a scheme", a dataset-format artefact.
-- `confidence = max(predict_proba)`. If it is `>= 0.75` (env `PARI_CONFIDENCE_THRESHOLD`), the RF class is final (`ScanFinalDecision CONFIDENT_ML`). Otherwise the scan is UNCERTAIN, which covers ~71% of URLs; even google.com goes to Nikhil.
+- `confidence = max(predict_proba)`. If it is `>= 0.75` (env `PARI_CONFIDENCE_THRESHOLD`), the RF class is final (`ScanFinalDecision CONFIDENT_ML`). Otherwise the scan is UNCERTAIN, which covers ~71% of URLs; even google.com goes to Secondary Deep Analysis.
 
-**Nikhil (fallback).** `NikhilService.analyze_uncertain_url` runs synchronously in the request.
+**Secondary Deep Analysis (fallback).** `NikhilService.analyze_uncertain_url` runs synchronously in the request.
 - Webpage (requests + BeautifulSoup: password/cross-domain forms, downloads, iframes, eval scripts, hidden content, defacement/credential phrases) runs in parallel with network (DNS A, reverse DNS, HEAD, TLS cert).
 - Then: Playwright screenshot (capture only); ThreatIntelService (user's SQL history + 44-entry trusted list + URL-legitimacy features + ThreatFox + URLhaus + AbuseIPDB, free-only); regex prompt-injection detector.
 - A rule-based AIGatekeeper decides whether to call Gemini `gemini-2.5-flash` (REST, JSON-enum output; OpenRouter backup). The LLM sees a minimised payload with no raw page text.

@@ -1,8 +1,8 @@
-# Nikhil Fallback & Deep Evidence Subsystem
+# Secondary Deep Analysis Fallback & Deep Evidence Subsystem
 
 ## 1. System Mission & Philosophy
 
-The Nikhil Fallback Subsystem activates when the PARI Random Forest model evaluates a URL with uncertainty (confidence score $< 0.75$).
+The Secondary Deep Analysis Fallback Subsystem activates when the Primary Analysis Random Forest model evaluates a URL with uncertainty (confidence score $< 0.75$).
 
 ### Core Tenets:
 1. **Deterministic Workflow**: No LLM orchestrates or decides the execution flow. The pipeline is pure deterministic Python code.
@@ -93,3 +93,13 @@ The `FinalClassifier` corroborates multi-source evidence using an engineering sc
 - `GET /api/fallback/scan-status/<scan_id>/`: Queries real-time status of a scan (`UNCERTAIN`, `DEEP_ANALYSIS`, `COMPLETED`).
 - `POST /api/nikhil/submit-review/`: Submits human analyst review verdict for `Unknown` cases.
 - `GET /api/nikhil/investigation/<scan_id>/`: Retrieves full MongoDB Atlas forensic evidence document for UI investigation view.
+
+## 6. Deadlines, completeness and provider privacy (integrated 2026-12-03)
+* Every collector runs under a deadline (page fetch 8 s total, HEAD 4 s, TLS 3 s, reverse DNS 2 s, screenshot launch
+  10 s) within the overall budget `NIKHIL_MAX_SECONDS` (45 s); timings are stored with the evidence.
+* Collector statuses `TIMEOUT`, `FAILED`, `ERROR`, `BLOCKED` and `SKIPPED_PRIVATE_TARGET` mark the investigation
+  incomplete; an incomplete investigation never returns Benign.
+* ThreatFox, URLhaus, AbuseIPDB, Gemini and OpenRouter receive a target only when it is verifiably public: validated
+  by the network collector, or, if network evidence is missing, a non-IP hostname with a public suffix. Private,
+  loopback and internal names are checked against local SQL history and the trusted list only.
+See `docs/INVESTIGATION_RELIABILITY_REPORT.md`.

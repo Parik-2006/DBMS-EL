@@ -127,17 +127,19 @@ Open: [https://github.com/Parik-2006/diploma-project](https://github.com/Parik-2
 
 Detailed technical documentation is consolidated under the [`docs/`](docs/) directory:
 
-- [System Architecture & ML Pipeline Specification](docs/ARCHITECTURE.md): Comprehensive system flow, PARI 10-feature extraction, Random Forest pipeline, and fallback orchestration.
+- [System Architecture & ML Pipeline Specification](docs/ARCHITECTURE.md): Comprehensive system flow, Primary Analysis 10-feature extraction, Random Forest pipeline, and fallback orchestration.
 - [Database Architecture & Schema Specification](docs/DATABASE.md): MySQL dual-database routing (`maliciousbot_core`, `maliciousbot_guest`), normalized schemas, and MongoDB Atlas evidence store (`deep_analysis_cases`).
-- [Nikhil Fallback Subsystem Specification](docs/NIKHIL.md): Deterministic 6-module evidence collector pipeline, community threat intel, free-only policy, and multi-family corroboration.
+- [Secondary Deep Analysis Fallback Subsystem Specification](docs/NIKHIL.md): Deterministic 6-module evidence collector pipeline, community threat intel, free-only policy, and multi-family corroboration.
 - [Verification & Validation Report](docs/VERIFICATION.md): historical verification notes (its `tests_local/` suite is git-ignored and not in the repository).
-- [Phase 1 Implementation Report](docs/PHASE1_IMPLEMENTATION.md): tenant isolation, SSRF protection, transactional persistence, API security and hardening (MaliciousBot 2.0, branch `branch1`).
+- [Phase 1 Implementation Report](docs/PHASE1_IMPLEMENTATION.md): tenant isolation, SSRF protection, transactional persistence, API security and hardening (MaliciousBot 2.0).
+- [Investigation Reliability Report](docs/INVESTIGATION_RELIABILITY_REPORT.md): duplicate-submission idempotency, deadlines, MongoDB back-off, completeness guard.
+- [Complete Integration Report](docs/COMPLETE_INTEGRATION_REPORT.md): branch consolidation, verification results, blockers. Phase 2 is **not** implemented yet (`branch2` is its empty starting point).
 
 ## 🧪 Tests
 
 ```bash
-# Phase 1 regression suite (isolated SQLite tenants; no MySQL/MongoDB/external APIs)
-python manage.py test User.tests --settings=MaliciousBot.settings_test
+# Phase 1 + reliability regression suites (isolated SQLite tenants; no MySQL/MongoDB/external APIs)
+python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test
 # Deployment / configuration suite (default settings, no database connection)
 python manage.py test User.test_deployment
 ```

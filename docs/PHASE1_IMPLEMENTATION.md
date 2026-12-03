@@ -6,7 +6,7 @@ real websites, Playwright Chromium). No production database, deployment or exter
 
 ## 1. Executive summary
 
-Phase 1 hardens the existing PARI + Nikhil architecture without changing the AIML core (10 features, Random
+Phase 1 hardens the existing Primary Analysis + Secondary Deep Analysis architecture without changing the AIML core (10 features, Random
 Forest + LR exception fallback, 0.75 threshold, FinalClassifier weights, four classes). It fixes:
 
 1. **Historical intelligence / correlation** — domains are stored and queried as public-suffix-aware registered
@@ -51,7 +51,7 @@ stale timeout test, stuck scans, fake "Safe" result, unused duplicate model.
   analysis, updates AbuseIPDB-derived status/risk, and sets `Scan.ip`.
 - `CorrelationService` rewritten: fixed the nonexistent `Scan.ip_id` reference (field now exists),
   `get_ips_by_domain`, `get_domains_by_ip`, real `get_ips_by_malicious_urls`; every query is alias-explicit.
-- The PARI `root_domain` / `url_region` features intentionally still use the original label logic (model
+- The Primary Analysis `root_domain` / `url_region` features intentionally still use the original label logic (model
   compatibility).
 
 ### 3.2 Database integrity and transactions
@@ -241,7 +241,7 @@ Environment: isolated Python 3.12 venv with the project's pinned `requirements.t
 Coverage of the 30 requested areas: normalization, registered domains, IP correlation, historical intelligence,
 rollback, alias, duplicates, exact history, Mongo isolation, index definitions, legacy handling, cache isolation,
 screenshot ownership, SSRF, redirects, DNS rebinding, browser egress, authn, authz, CSRF, input validation, rate
-limiting, password validation, secret redaction, header redaction, scan recovery, admin dashboard, PARI regression,
+limiting, password validation, secret redaction, header redaction, scan recovery, admin dashboard, Primary Analysis regression,
 FinalClassifier regression, deployment configuration.
 
 **Runtime-unverified (needs live infrastructure):** real MySQL/Aiven migrations and grants, MongoDB Atlas writes and
@@ -288,3 +288,16 @@ and TI APIs with the new code, gunicorn thread worker on Render.
 | Admin dashboard and history fixed | VERIFIED (tests) |
 | AIML behaviour compatible | VERIFIED (feature vector, threshold, classifier regression) |
 | Production migration / deployment | NOT PERFORMED (requires owner authorization) |
+
+## 15. After integration (2026-12-03)
+Phase 1 was merged with the investigation-reliability fixes; `main`, `branch1`, `branch2` and
+`fix/investigation-reliability` now point at the same integrated commit. Changes on top of §1–§14:
+* Duplicate-submission idempotency across workers (one-time token + `cache.add` on the database cache).
+* Total deadlines (page body, DNS, reverse DNS, Playwright launch); no process-global socket timeout.
+* Shared MongoDB client with exponential back-off; per-scan `forensic_status` (`STORED`, `CACHE_ONLY`, `FAILED`, …).
+* Incomplete investigations never return Benign.
+* External TI/LLM providers receive a target only if it is verifiably public (fail closed).
+* `build.sh` refuses pending production migrations unless `ALLOW_BUILD_MIGRATIONS=true`; its executable bit is restored.
+* MySQL fresh install and 0011→0013 upgrade verified on a scratch MySQL 8.0.44 database (now dropped).
+Tests: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` → 199 OK.
+Details: `docs/INVESTIGATION_RELIABILITY_REPORT.md`, `docs/COMPLETE_INTEGRATION_REPORT.md`.

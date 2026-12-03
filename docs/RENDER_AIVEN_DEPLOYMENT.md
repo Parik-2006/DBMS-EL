@@ -1,6 +1,6 @@
 # Render + Aiven MySQL Deployment Guide
 
-Production deployment reference for the MaliciousBot / PARI + Nikhil fallback
+Production deployment reference for the MaliciousBot / Primary Analysis + Secondary Deep Analysis fallback
 application on **Render Free Web Service** with **Aiven MySQL** and
 **MongoDB Atlas**.
 
@@ -258,7 +258,7 @@ Playwright is **not** installed and browser binaries are **not** downloaded.
  "error": "Playwright browser automation not installed"}
 ```
 
-The Nikhil orchestrator catches this, records `UNAVAILABLE` for the `VISUAL`
+The Secondary Deep Analysis orchestrator catches this, records `UNAVAILABLE` for the `VISUAL`
 evidence family, and the scan continues. Screenshot success is never faked.
 
 If Playwright is later enabled by adding it to `requirements.txt`, the browser
@@ -292,7 +292,7 @@ These are enforced in code and covered by tests. Deployment does not relax them.
    trained lazily.
 2. **No persistent filesystem.** Screenshots and uploaded artifacts are lost on
    restart and redeploy. Only MySQL and MongoDB data persists.
-3. **512 MB RAM.** The PARI ML pipeline uses `scikit-learn` RandomForest and `pandas`,
+3. **512 MB RAM.** The Primary Analysis ML pipeline uses `scikit-learn` RandomForest and `pandas`,
    and model training is memory-hungry. Use `--workers 1` to avoid memory
    duplication from multiple worker processes.
 4. **~750 hours/month** of combined free usage; instances spin down outside that.

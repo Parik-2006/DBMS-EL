@@ -99,7 +99,7 @@ Django handles multi-tenancy and guest isolation using `User.db_manager` and `Us
 - **Read by**: Routing engine, reporting layer, historical intelligence.
 
 ### 3.7 `pari_scan_fallback` (Phase 3 Separation)
-- **Purpose**: Stores the DeepAnalysis / Nikhil fallback execution outcome for scans that were UNCERTAIN.
+- **Purpose**: Stores the DeepAnalysis / Secondary Deep Analysis fallback execution outcome for scans that were UNCERTAIN.
 - **Key Fields**: `scan_id` (OneToOne -> `pari_scan`, CASCADE), `service_name` ('DeepAnalysis'), `classification` (VARCHAR 20, INDEX), `risk_score` (FLOAT, INDEX), `risk_level` (VARCHAR 20, INDEX), `evidence_summary` (VARCHAR 500), `mongo_document_reference` (VARCHAR 100).
 - **Written by**: `FallbackIntegrationService`.
 - **Read by**: Reporting layer, investigation views, historical intelligence.
@@ -327,3 +327,16 @@ LEFT JOIN pari_ai_evidence ai ON ai.scan_id = s.id
 LEFT JOIN pari_final_decision fd ON fd.scan_id = s.id
 WHERE s.id = %s;
 ```
+
+## Integration notes (2026-12-03)
+* **Forensic status.** `pari_scan.forensic_status` records where the MongoDB evidence ended up: `STORED` (durable),
+  `CACHE_ONLY` (tenant-scoped in-process cache, lost on restart), `NOT_CONFIGURED`, `FAILED`, `PENDING`,
+  `NOT_APPLICABLE`, `MISSING`. The MySQL classification is committed independently of MongoDB.
+* **Cache table.** With `CACHE_BACKEND=database` Django's cache table in `maliciousbot_core` holds rate-limit counters
+  and the duplicate-submission claims/results (TTL 15 min); `manage.py createcachetable` creates it.
+* **MongoDB connections.** One shared client per URI with bounded timeouts and exponential back-off (30–300 s) after
+  failures; TLS verification is always on.
+* **Migrations verified.** 0001–0013 are linear. Fresh tenant bootstrap and the 0011→0013 upgrade (rows preserved,
+  registered domains normalized, unique `investigation_id`) were verified on a scratch MySQL 8.0.44 database and on
+  SQLite. Existing databases were not modified. Tenant databases are migrated on first access by the middleware,
+  so back up local databases before running new code against them.

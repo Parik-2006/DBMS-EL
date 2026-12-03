@@ -3,18 +3,18 @@
 ## 1. Overview & Verification Scope
 
 This document records the end-to-end testing, integration validation, and live runtime verification of the MaliciousBot hybrid architecture across Phases 1 through 15:
-- PARI Core Machine Learning Pipeline
+- Primary Analysis Core Machine Learning Pipeline
 - Fallback Confidence Routing & Handoff (0.75 threshold)
-- Phase 2: PARI 10 Features Storage (`pari_scan_features`)
+- Phase 2: Primary Analysis 10 Features Storage (`pari_scan_features`)
 - Phase 3: ML & Fallback Separation (`pari_prediction` vs `pari_scan_fallback`)
 - Phase 4: Multi-Family Evidence Summaries (`pari_evidence_summary`)
 - Phase 5: AI Evidence Advisory Record (`pari_ai_evidence`)
-- Phase 6 & 11: MySQL $\rightarrow$ Nikhil Historical Intelligence (`HistoricalIntelligenceService`)
+- Phase 6 & 11: MySQL $\rightarrow$ Secondary Deep Analysis Historical Intelligence (`HistoricalIntelligenceService`)
 - Phase 7: Domain Historical Intelligence (`DomainIntelligenceService`)
 - Phase 8: Threat Indicator Intelligence (`pari_threat_indicator`, `pari_scan_indicator`)
 - Phase 9: Evidence Provenance & Explainability (`EvidenceExplainabilityService`)
 - Phase 10: Authoritative Final Decision Record (`pari_final_decision`)
-- Phase 11: MySQL $\rightarrow$ Nikhil Historical Integration Hardening (covered across suites below)
+- Phase 11: MySQL $\rightarrow$ Secondary Deep Analysis Historical Integration Hardening (covered across suites below)
 - Phase 12: DBMS Intelligence Reporting Layer (`DBMSReportingService`)
 - Phase 13: Relational Design, Constraints, Indexes & Integrity Review
 - Phase 14: Complete Fresh End-to-End Live Verification
@@ -43,8 +43,8 @@ All tests executed using the project's canonical Python virtual environment (`.v
 | **Phase 12: DBMS Reporting Layer** | `tests_local/test_phase12_dbms_reporting.py` | 16 SQL analytics tests | **100% Pass (16/16)** | 0.3s |
 | **Phase 13: Relational Design Review**| `tests_local/test_phase13_dbms_review.py` | 6 integrity & constraint tests | **100% Pass (6/6)** | 0.7s |
 | **Fallback Evidence & Collectors** | `tests_local/test_fallback_evidence.py` | 30 collector tests | **100% Pass (30/30)** | 118.5s |
-| **Nikhil Service Smoke** | `tests_local/test_nikhil.py` | 1 end-to-end smoke test | **100% Pass (1/1)** | 4.8s |
-| **Nikhil Complete Pipeline** | `tests_local/test_nikhil_complete.py` | 62 end-to-end tests | **100% Pass (62/62)** | 4.0s |
+| **Secondary Deep Analysis Service Smoke** | `tests_local/test_nikhil.py` | 1 end-to-end smoke test | **100% Pass (1/1)** | 4.8s |
+| **Secondary Deep Analysis Complete Pipeline** | `tests_local/test_nikhil_complete.py` | 62 end-to-end tests | **100% Pass (62/62)** | 4.0s |
 | **Phase 14: Live E2E Verification** | `tests_local/verify_phase14_live_e2e.py` | 5 complete live test cases | **100% Pass (5/5)** | 8.2s |
 | **Total Verified Test Count** | — | **237 tests** | **100% Pass (237/237)** | — |
 
@@ -63,7 +63,7 @@ The complete fresh end-to-end verification script (`tests_local/verify_phase14_l
 ### Test Case 2: Uncertain / Fallback Live Pipeline
 - **Target URL**: `https://safe-uncertain-test.example/portal/verify`
 - **Result**: Initial RF confidence = 61.00% ($< 0.75$, `UNCERTAIN`).
-- **Pipeline Execution**: Dispatched to Nikhil Fallback $\rightarrow$ Webpage, Network, Visual, Threat Intel, Prompt Injection $\rightarrow$ AI Gatekeeper (evaluated as NOT_RUN because deterministic evidence was sufficient) $\rightarrow$ Deterministic Corroboration.
+- **Pipeline Execution**: Dispatched to Secondary Deep Analysis Fallback $\rightarrow$ Webpage, Network, Visual, Threat Intel, Prompt Injection $\rightarrow$ AI Gatekeeper (evaluated as NOT_RUN because deterministic evidence was sufficient) $\rightarrow$ Deterministic Corroboration.
 - **Verification**:
   - `pari_prediction`: Defacement / Phishing (0.61).
   - `pari_scan_fallback`: Unknown (risk = 0.50).
