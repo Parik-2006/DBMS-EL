@@ -25,7 +25,7 @@ and fault-injection runs are labelled as such everywhere. Nothing was deployed t
 | MongoDB outage | evidence kept in process memory only (lost on restart) | durable per-tenant outbox → `QUEUED`, idempotent replay into the original Atlas collection, `STORED` only after read-back |
 | Random Forest | — | evaluated (report only): 1.5 % accuracy on 600 unseen real URLs; **no model or threshold change** (needs approval) |
 
-Test status at the final code: unit/regression **271 OK**, deployment safeguards **79 OK**, isolated
+Test status at the final code: unit/regression **272 OK**, deployment safeguards **79 OK**, isolated
 `tests_local` **296 passed / 2 failed**, both also failing on the base commit.
 
 ---
@@ -327,7 +327,12 @@ Unit coverage in `ForensicOutboxTests`:
 * an older queued version never replaces a newer one;
 * QUEUED is persisted.
 
-**Migration `0015` was applied** to every local database: `maliciousbot_core`, `_guest`, `user_5`, `82`, `83` and `85`–`89`. It is additive only. Per-status scan counts were identical before and after, and a re-run of the migration was a no-op. **Production databases still need `migrate` at deploy time.** Until then, deleting a scan there would fail with "table pari_forensic_outbox doesn't exist", because Django's cascade collection queries the new related table.
+**Migration `0015` was applied** to every local database: `maliciousbot_core`, `_guest`, `user_5`, `82`, `83` and `85`–`89`. It is additive only. Per-status scan counts were identical before and after, and a re-run of the migration was a no-op. **Production:** `build.sh`'s deployment gate refuses to deploy while core or guest have unapplied migrations, unless `ALLOW_BUILD_MIGRATIONS=true` is set after a backup. The build then runs `migrate` for `default` and `guest_db`. Tenant databases are migrated on first access by `User.db_manager.reconcile_user_database_migrations`. The new code therefore never runs against an unmigrated core or guest database.
+
+If a tenant database is not yet migrated, three things happen until its first access migrates it:
+* the outbox write fails safely and the scan is reported `CACHE_ONLY` (tested);
+* deleting one of that tenant's scans fails, because Django's cascade collection queries the new `pari_forensic_outbox` table;
+* nothing is silently lost.
 
 ---
 
@@ -346,7 +351,7 @@ Labels:
 * X02 additionally uses a **fixture** exact URLhaus record.
 * No live malware or phishing URL was ever fetched.
 
-Per-collector timings and full evidence are stored in each Atlas document (`collector_timings`) and in `tests_local/_verification_tools` outputs.
+Per-collector timings and full evidence are stored in each Atlas document (`collector_timings`). The raw result files (`live_results*.json`, `rf_eval.json`, `outage_drill.log`) are kept locally in `tests_local/_verification_tools/outputs_2026-12-03/`. They are git-ignored and not part of the commit.
 
 | # | Target | Kind | Initial RF | Webpage | Visual (s) | TI TF/UH/AIP | PI | AI | Final | Forensic | Mongo read-back | Screenshot owner/other | Wall s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -393,7 +398,7 @@ Observations
 
 | Suite | Command | Result |
 |---|---|---|
-| Unit + regression (isolated SQLite tenants) | `manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` | **271 OK** (baseline 225; +46 new in `User/tests/test_functional_reliability.py`) |
+| Unit + regression (isolated SQLite tenants) | `manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` | **272 OK** (baseline 225; +46 new in `User/tests/test_functional_reliability.py`, +1 in `regression_tests/test_prediction_views.py`) |
 | Deployment safeguards | `manage.py test User.test_deployment` | **79 OK** (external Aiven test excluded, as in the baseline) |
 | `tests_local` (git-ignored), isolated scratch MySQL | `pytest -p tl_mysql_plugin tests_local` (excluding `test_live_nptel_and_apis.py`, `test_browser_e2e.py` per existing policy) | **296 passed, 2 failed** (both pre-existing, see below) |
 
@@ -403,7 +408,7 @@ The two remaining `tests_local` failures also fail on the base commit `17e2748`,
 
 Updated tests:
 * `regression_tests/test_mongodb_and_collectors.py`: the reason text is now richer, so the assertion uses a prefix match.
-* `regression_tests/test_prediction_views.py`: an outage now yields `QUEUED` plus a PENDING outbox row instead of `CACHE_ONLY`.
+* `regression_tests/test_prediction_views.py`: an outage now yields `QUEUED` plus a PENDING outbox row instead of `CACHE_ONLY`. A new test checks that a failed outbox write, such as a tenant database before migration 0015, is reported as `CACHE_ONLY`, never `QUEUED`.
 * Three gatekeeper tests in `tests_local/test_nikhil_complete.py` encoded the old inconsistent behaviour ("skip AI although threat intelligence is unavailable"). They now assert the new contract. **These edits are git-ignored and are not part of the commit.**
 
 ---
@@ -413,9 +418,9 @@ Updated tests:
 During this work, `tests_local` was first run three times **without** its isolation plugin (`-p tl_mysql_plugin`). Those runs used the real local MySQL databases, real Atlas and live providers.
 
 **No pre-existing record was deleted or modified.** The evidence:
-* Every delete in those tests targets objects the test itself created.
-* Per-status scan counts in guest and `user_5` match the migration tool's before/after snapshot.
-* `/clear-history` is non-destructive by design.
+* **Deletion, by count against an independent baseline.** `docs/FINAL_PROJECT_VERIFICATION_REPORT.md` §2, written before this work, records 191 guest scans. Exactly 191 guest scans created before the incident exist now, ids 7–1130. The same report records 44 scans for `user_000005`; with the user's own 9 scans from today (ids 118–126), 53 are expected, and 53 non-residue scans exist.
+* **Modification.** No child row was created or changed in the incident window (12:40–13:15 UTC) for any pre-existing scan (guest ids ≤ 1130, user_5 ids ≤ 126). This covers `ScanFallbackResult`, `ScanFinalDecision`, `ScanEvidenceSummary`, `ScanAIEvidence`, `ScanIndicator`, `Prediction` and `MaliciousBot`. No pre-existing scan has a `completed_at` in the window.
+* **Code inspection.** Every delete in those tests targets objects the test itself created. No test applies `reconcile_scans` or runs an unfiltered `update()`. `/clear-history` is non-destructive by design.
 
 **Residue left in place** (not deleted, per "do not delete database records"):
 
@@ -467,4 +472,4 @@ Unchanged: the AIML folder, the MongoDB URI and `.env`, the RF model, the datase
 3. Down-weighting URLhaus host-level matches on shared hosts (§4).
 4. The AI slot (30 s) versus the free OpenRouter model's latency, and recording attempts when the slot times out (§5).
 5. Clean-up of the verification residue (§12).
-6. Running `migrate` (0015) on production at the next deploy. No deploy was performed.
+6. Production migration 0015: back up, then set `ALLOW_BUILD_MIGRATIONS=true` for one deploy so core and guest are migrated; tenants migrate on first access. No deploy was performed.

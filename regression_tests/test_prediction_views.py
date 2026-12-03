@@ -126,6 +126,22 @@ class PredictionViewTests(TenantTestCase):
         self.assertIsNone(fallback.mongo_document_reference)  # never a fake reference
         self.assertTrue(ScanFinalDecision.objects.using('user_1').filter(scan=scan).exists())
 
+    def test_failed_outbox_enqueue_is_never_reported_as_queued(self):
+        """If the durable outbox cannot be written (e.g. a tenant DB before migration
+        0015), the evidence is only in memory: CACHE_ONLY, never QUEUED or STORED."""
+        from User.services.nikhil import forensic_outbox
+        self._start(_collectors() + [
+            mock.patch.object(MLPredictionService, 'make_prediction', side_effect=_prediction(False)),
+            mock.patch.dict(os.environ, {'MONGODB_URI': 'mongodb+srv://u:p@cluster0.fixture.invalid/db'}),
+            mock.patch.object(forensic_outbox, 'enqueue', return_value=False),
+        ])
+        with mock.patch.object(mr.pymongo, 'MongoClient', side_effect=ConfigurationError('DNS timed out')):
+            response = self._post()
+        html = response.content.decode()
+        self.assertEqual(Scan.objects.using('user_1').get().forensic_status, 'CACHE_ONLY')
+        self.assertNotIn('QUEUED', html)
+        self.assertIn('NOT STORED', html)
+
     def test_uncertain_timeout_does_not_return_benign(self):
         benign_page = {'status': 'SUCCESS', 'indicators': [], 'findings': [], 'http_status': 200}
         self._start(_collectors(webpage=benign_page, ti_status='UNAVAILABLE', webpage_delay=3.0) + [
