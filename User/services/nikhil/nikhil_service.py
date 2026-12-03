@@ -5,8 +5,8 @@ logger = logging.getLogger(__name__)
 
 class NikhilService:
     """
-    Main service that coordinates the Nikhil fallback pipeline with PARI.
-    Called when PARI encounters an UNCERTAIN prediction (confidence < 0.75).
+    Coordinates Secondary Deep Analysis for Primary Analysis (RandomForest).
+    Called when Primary Analysis is UNCERTAIN (confidence < 0.75).
     """
     
     def __init__(self):
@@ -28,9 +28,44 @@ class NikhilService:
 
     def _get_mongo_repo(self):
         if self.mongo_repo is None:
-            from User.services.nikhil.mongodb_repository import MongoDBRepository
-            self.mongo_repo = MongoDBRepository()
+            orchestrator = self.orchestrator
+            if orchestrator is not None and getattr(orchestrator, '_mongo_repo', None) is not None:
+                # Reuse the repository the orchestrator already used for this investigation.
+                self.mongo_repo = orchestrator._mongo_repo
+            else:
+                from User.services.nikhil.mongodb_repository import MongoDBRepository
+                self.mongo_repo = MongoDBRepository()
         return self.mongo_repo
+
+    @staticmethod
+    def _apply_incomplete_guard(final_result, evidence_data):
+        """An incomplete investigation must not conclude Benign.
+
+        Absence of malicious evidence is only meaningful when the collectors that
+        would have found it actually ran. When collectors timed out or external
+        services were unavailable, a Benign outcome becomes Unknown / Needs Review.
+        Malicious outcomes are kept: they rest on positive evidence that was found.
+        """
+        investigation = evidence_data.get("investigation") or {}
+        if investigation.get("complete", True) or final_result.get("final_classification") != "Benign":
+            return final_result
+        reasons = investigation.get("incomplete_reasons") or []
+        guarded = dict(final_result)
+        guarded.update({
+            "final_classification": "Unknown",
+            "risk_level": "MEDIUM",
+            "risk_score": 0.50,
+            "evidence_summary": (
+                "Unknown / Needs Review: investigation incomplete (" + "; ".join(reasons) + "). "
+                "Available evidence leaned Benign, but Benign cannot be confirmed while "
+                "evidence collectors or external services were unavailable."
+            ),
+        })
+        corroboration = dict(guarded.get("corroboration") or {})
+        corroboration["incomplete_investigation"] = True
+        corroboration["unconfirmed_candidate"] = "Benign"
+        guarded["corroboration"] = corroboration
+        return guarded
     
     def analyze_uncertain_url(self, scan_data):
         """
@@ -52,23 +87,31 @@ class NikhilService:
         initial_prediction = scan_data.get("initial_prediction")
         initial_confidence = scan_data.get("initial_confidence")
         pari_features = scan_data.get("pari_features")
-        
-        logger.info(f"Initiating evidence-driven fallback for Scan {scan_id}: {url}")
-        
+        tenant_id = scan_data.get("tenant_id")
+        if not tenant_id:
+            from User.services.nikhil.mongodb_repository import current_tenant_id
+            tenant_id = current_tenant_id()
+
+        logger.info("Secondary Deep Analysis requested for scan %s", scan_id)
+
         # 1. Orchestrate multi-module evidence collection (incl. AI gatekeeper + providers)
         orchestrator = self._get_orchestrator()
         evidence_data, mongo_doc_id = orchestrator.perform_deep_analysis(
             scan_id, url,
             initial_prediction=initial_prediction,
             initial_confidence=initial_confidence,
-            pari_features=pari_features
+            pari_features=pari_features,
+            tenant_id=tenant_id,
         )
-        
+
         # 2. Perform multi-family evidence corroboration & rule-based classification
         classifier = self._get_classifier()
         final_result = classifier.classify(initial_prediction, initial_confidence, evidence_data)
-        
+        final_result = self._apply_incomplete_guard(final_result, evidence_data)
+        investigation = evidence_data.get("investigation") or {"complete": True, "incomplete_reasons": []}
+
         # 3. Update MongoDB case record with final corroboration and classification
+        forensic_status = (evidence_data.get("forensic_storage") or {}).get("status", "CACHE_ONLY")
         try:
             evidence_data["corroboration"] = final_result.get("corroboration", {})
             evidence_data["final_analysis"] = {
@@ -79,9 +122,16 @@ class NikhilService:
                 "limitations": []
             }
             mongo_repo = self._get_mongo_repo()
-            mongo_repo.store_evidence(evidence_data)
+            ref = mongo_repo.store_evidence(evidence_data, tenant_id=tenant_id)
+            forensic_status = mongo_repo.forensic_status()
+            if mongo_repo.last_store_durable:
+                mongo_doc_id = ref
+            evidence_data["forensic_storage"] = {"status": forensic_status,
+                                                 "durable": bool(mongo_repo.last_store_durable)}
         except Exception as e:
-            logger.warning(f"Failed to update MongoDB with final classification: {e}")
+            forensic_status = "FAILED"
+            logger.warning("Failed to update forensic evidence with final classification: %s", type(e).__name__)
+        forensic_durable = forensic_status == "STORED"
 
         # 4. Extract module statuses for UI display
         ai_data = evidence_data.get("ai_analysis", {})
@@ -139,7 +189,12 @@ class NikhilService:
             "risk_score": final_result["risk_score"],
             "evidence_summary": final_result["evidence_summary"],
             "threat_indicators": final_result.get("threat_indicators", []),
-            "mongo_document_reference": mongo_doc_id,
+            # Only a durable MongoDB id is a forensic reference; cache-only is reported separately.
+            "mongo_document_reference": mongo_doc_id if forensic_durable else None,
+            "forensic_status": forensic_status,
+            "investigation_complete": bool(investigation.get("complete", True)),
+            "incomplete_reasons": list(investigation.get("incomplete_reasons") or []),
+            "collector_timings": evidence_data.get("collector_timings", {}),
             "original_prediction": initial_prediction,
             "original_confidence": initial_confidence,
             "evidence_breakdown": final_result.get("evidence_breakdown", {}),
@@ -150,5 +205,7 @@ class NikhilService:
             "evidence_data": evidence_data,
         }
         
-        logger.info(f"Fallback complete for Scan {scan_id}: Final {result['final_classification']} (Risk: {result['risk_level']})")
+        logger.info("Secondary Deep Analysis complete for scan %s: %s (risk %s, complete=%s, forensic=%s)",
+                    scan_id, result['final_classification'], result['risk_level'],
+                    result['investigation_complete'], forensic_status)
         return result

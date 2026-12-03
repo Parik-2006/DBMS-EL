@@ -265,3 +265,23 @@ WHITENOISE_USE_FINDERS = True
 
 
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Logging: application logs (timings, persistence status) at INFO, with secrets
+# redacted from every record. Personal data (usernames, emails, submitted URLs)
+# is not written by application log statements.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'redact': {'()': 'User.security.redaction.RedactingFilter'},
+    },
+    'formatters': {
+        'plain': {'format': '[{asctime}] {levelname} {name}: {message}', 'style': '{'},
+    },
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'filters': ['redact']},
+    },
+    'loggers': {
+        'User': {'handlers': ['console'], 'level': os.environ.get('APP_LOG_LEVEL', 'INFO'), 'propagate': False},
+    },
+}

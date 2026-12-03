@@ -1,9 +1,13 @@
 from django.urls import path 
+from django.templatetags.static import static as static_url
+from django.views.generic.base import RedirectView
 from . import views
 from . import api
 
 urlpatterns=[
     path('',views.index,name='index'),
+    # Browsers request /favicon.ico directly regardless of <link rel="icon">.
+    path('favicon.ico', RedirectView.as_view(url=static_url('images/logo.png'), permanent=False)),
     path('register',views.register,name='register'),
     path('login',views.login,name='login'),
     path('adminlogin',views.adminlogin,name='adminlogin'),

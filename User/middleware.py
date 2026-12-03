@@ -3,7 +3,7 @@ from User.db_manager import ensure_user_database, set_current_db, reset_current_
 # Diagnostic endpoints must stay cheap: Render polls them continuously, and
 # provisioning a database issues CREATE DATABASE / GRANT against the MySQL
 # server. These paths never read application tables, so they skip provisioning.
-NO_PROVISIONING_PATHS = frozenset({'/health', '/status'})
+NO_PROVISIONING_PATHS = frozenset({'/health', '/status', '/favicon.ico'})
 
 class UserDatabaseMiddleware:
     """

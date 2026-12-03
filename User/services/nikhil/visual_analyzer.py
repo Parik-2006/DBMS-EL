@@ -16,6 +16,7 @@ class VisualAnalyzer:
     
     NAVIGATION_TIMEOUT_MS = 5000  # 5 seconds
     TOTAL_TIMEOUT_MS = 10000       # 10 seconds
+    LAUNCH_TIMEOUT_MS = 10000      # Chromium start-up (Playwright default is 30 s)
 
     @classmethod
     def analyze_visual(cls, url, scan_id=None):
@@ -55,6 +56,7 @@ class VisualAnalyzer:
                 # Launch headless with safety flags
                 browser = p.chromium.launch(
                     headless=True,
+                    timeout=cls.LAUNCH_TIMEOUT_MS,
                     args=[
                         "--no-sandbox",
                         "--disable-setuid-sandbox",
@@ -64,50 +66,57 @@ class VisualAnalyzer:
                     ]
                 )
                 
-                context = browser.new_context(
-                    viewport={"width": 1280, "height": 800},
-                    java_script_enabled=False, # Disable JS execution for untrusted pages
-                    ignore_https_errors=True
-                )
-                
-                page = context.new_page()
-                page.set_default_navigation_timeout(cls.NAVIGATION_TIMEOUT_MS)
-                page.set_default_timeout(cls.TOTAL_TIMEOUT_MS)
-                
-                target_url = url if url.startswith(('http://', 'https://')) else f"http://{url}"
-                page.goto(target_url, wait_until="load")
-                
-                evidence["title"] = page.title()
-                
-                # Determine screenshot directory
-                media_root = getattr(settings, 'MEDIA_ROOT', os.path.join(settings.BASE_DIR, 'media'))
-                screenshots_dir = os.path.join(media_root, 'screenshots')
-                os.makedirs(screenshots_dir, exist_ok=True)
-                
-                filename = f"scan_{scan_id or int(time.time())}_{int(time.time())}.png"
-                screenshot_path = os.path.join(screenshots_dir, filename)
-                
-                page.screenshot(path=screenshot_path, full_page=False)
-                
-                # Store relative reference instead of raw binary
-                rel_ref = f"/media/screenshots/{filename}"
-                evidence["screenshot_reference"] = rel_ref
-                evidence["status"] = "SUCCESS"
-                evidence["visual_metadata"] = {
-                    "viewport": {"width": 1280, "height": 800},
-                    "file_size_bytes": os.path.getsize(screenshot_path) if os.path.exists(screenshot_path) else 0
-                }
-                evidence["visual_findings"].append("Screenshot captured successfully in isolated sandbox")
-                
-                browser.close()
-                
+                try:
+                    cls._capture(browser, url, scan_id, evidence)
+                finally:
+                    browser.close()
+
         except Exception as e:
-            logger.warning(f"Visual analysis failed for {url}: {e}")
+            logger.warning("Visual analysis failed for scan %s: %s", scan_id, type(e).__name__)
             evidence["status"] = "UNAVAILABLE"
-            evidence["error"] = f"Browser automation execution failed: {str(e)}"
-            evidence["visual_findings"].append(f"Visual capture error: {str(e)}")
+            evidence["error"] = f"Browser automation execution failed: {str(e)[:300]}"
+            evidence["visual_findings"].append(f"Visual capture error: {type(e).__name__}")
 
         return evidence
+
+    @classmethod
+    def _capture(cls, browser, url, scan_id, evidence):
+        """Navigate (JS disabled) and screenshot; caller owns the browser lifecycle."""
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            java_script_enabled=False, # Disable JS execution for untrusted pages
+            ignore_https_errors=True
+        )
+        
+        page = context.new_page()
+        page.set_default_navigation_timeout(cls.NAVIGATION_TIMEOUT_MS)
+        page.set_default_timeout(cls.TOTAL_TIMEOUT_MS)
+        
+        target_url = url if url.startswith(('http://', 'https://')) else f"http://{url}"
+        page.goto(target_url, wait_until="load")
+        
+        evidence["title"] = page.title()
+        
+        # Determine screenshot directory
+        media_root = getattr(settings, 'MEDIA_ROOT', os.path.join(settings.BASE_DIR, 'media'))
+        screenshots_dir = os.path.join(media_root, 'screenshots')
+        os.makedirs(screenshots_dir, exist_ok=True)
+        
+        filename = f"scan_{scan_id or int(time.time())}_{int(time.time())}.png"
+        screenshot_path = os.path.join(screenshots_dir, filename)
+        
+        page.screenshot(path=screenshot_path, full_page=False)
+        
+        # Store relative reference instead of raw binary
+        rel_ref = f"/media/screenshots/{filename}"
+        evidence["screenshot_reference"] = rel_ref
+        evidence["status"] = "SUCCESS"
+        evidence["visual_metadata"] = {
+            "viewport": {"width": 1280, "height": 800},
+            "file_size_bytes": os.path.getsize(screenshot_path) if os.path.exists(screenshot_path) else 0
+        }
+        evidence["visual_findings"].append("Screenshot captured successfully in isolated sandbox")
+
 
     @classmethod
     def analyze_fixture(cls, fixture_name, title="Fixture Page", findings=None):

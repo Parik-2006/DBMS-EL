@@ -95,7 +95,7 @@ class AbuseIPDBProvider:
         headers = {
             "Key": self.api_key.strip(),
             "Accept": "application/json",
-            "User-Agent": "Nikhil-Fallback/1.0"
+            "User-Agent": "MaliciousBot-SecondaryAnalysis/1.0"
         }
         params = {
             "ipAddress": ip_clean,

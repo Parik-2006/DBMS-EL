@@ -6,8 +6,35 @@ from urllib.parse import urlparse
 from datetime import datetime
 import time
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
+
+
+def _bounded_call(fn, args, timeout):
+    """Run a blocking resolver call with a wall-clock limit.
+
+    getaddrinfo()/gethostbyaddr() ignore socket timeouts, so the call runs in a
+    daemon thread; on timeout the caller proceeds and the lookup is abandoned
+    (the OS resolver finishes it in the background).
+    """
+    outcome = {}
+
+    def run():
+        try:
+            outcome['value'] = fn(*args)
+        except BaseException as exc:  # re-raised in the caller's thread
+            outcome['error'] = exc
+
+    worker = threading.Thread(target=run, name='netanalyzer-dns', daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"{getattr(fn, '__name__', 'lookup')} exceeded {timeout}s")
+    if 'error' in outcome:
+        raise outcome['error']
+    return outcome['value']
+
 
 class NetworkAnalyzer:
     """
@@ -19,6 +46,7 @@ class NetworkAnalyzer:
     DNS_TIMEOUT = 3.0  # seconds
     HTTP_TIMEOUT = 4.0 # seconds
     SSL_TIMEOUT = 3.0  # seconds
+    REVERSE_DNS_TIMEOUT = 2.0  # seconds
 
     @classmethod
     def analyze_network(cls, url):
@@ -96,12 +124,14 @@ class NetworkAnalyzer:
             return evidence
 
         # 1. DNS & IP Resolution
+        # NOTE: socket.setdefaulttimeout() must not be used here. It is process-global:
+        # while it was set, every socket created by any thread (including connections
+        # accepted by the Django dev server) inherited a 3 s timeout, and concurrent
+        # analyses could restore the wrong value and leave it set permanently. It also
+        # never bounded getaddrinfo(). Lookups are bounded per call instead.
         try:
-            old_timeout = socket.getdefaulttimeout()
-            socket.setdefaulttimeout(cls.DNS_TIMEOUT)
-            
             try:
-                host_info = socket.gethostbyname_ex(hostname)
+                host_info = _bounded_call(socket.gethostbyname_ex, (hostname,), cls.DNS_TIMEOUT)
                 primary_ip = host_info[2][0] if host_info[2] else None
                 all_ips = host_info[2]
                 evidence["ip_resolution"]["primary_ip"] = primary_ip
@@ -113,7 +143,7 @@ class NetworkAnalyzer:
                 # Reverse DNS PTR lookup
                 if primary_ip:
                     try:
-                        rev_lookup = socket.gethostbyaddr(primary_ip)
+                        rev_lookup = _bounded_call(socket.gethostbyaddr, (primary_ip,), cls.REVERSE_DNS_TIMEOUT)
                         evidence["ip_resolution"]["reverse_dns"] = rev_lookup[0]
                     except Exception:
                         evidence["ip_resolution"]["reverse_dns"] = None
@@ -121,8 +151,11 @@ class NetworkAnalyzer:
             except socket.gaierror as dns_err:
                 evidence["ip_resolution"]["error"] = f"DNS resolution failed: {str(dns_err)}"
                 evidence["network_findings"].append(f"DNS Resolution failed for {hostname}")
-            finally:
-                socket.setdefaulttimeout(old_timeout)
+            except TimeoutError:
+                evidence["ip_resolution"]["error"] = f"DNS resolution timed out after {cls.DNS_TIMEOUT:.0f}s"
+                # Resolver failure (infrastructure), unlike NXDOMAIN which is evidence about the site.
+                evidence["ip_resolution"]["timed_out"] = True
+                evidence["network_findings"].append(f"DNS resolution timed out for {hostname}")
 
         except Exception as e:
             evidence["ip_resolution"]["error"] = str(e)

@@ -14,6 +14,9 @@ class WebpageAnalyzer:
     Produces EVIDENCE ONLY. Does not classify the URL independently.
     Strict safety constraints:
     - Connection timeout (3s) & read timeout (5s)
+    - Total body-download deadline (MAX_FETCH_SECONDS): the read timeout applies per
+      socket read, so a server that trickles bytes could otherwise hold the
+      collector indefinitely (measured: 60 s+ against a slow-drip fixture).
     - Response size limit (1MB)
     - Maximum 3 redirects
     - Content-Type verification
@@ -23,6 +26,7 @@ class WebpageAnalyzer:
     MAX_CONTENT_SIZE = 1024 * 1024  # 1MB
     TIMEOUT = (3.0, 5.0)  # (connect timeout, read timeout)
     MAX_REDIRECTS = 3
+    MAX_FETCH_SECONDS = 8.0  # wall-clock limit for streaming the response body
     
     USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 (Compatible; PhishScan/1.0)"
 
@@ -75,7 +79,9 @@ class WebpageAnalyzer:
         
         session = requests.Session()
         session.max_redirects = cls.MAX_REDIRECTS
-        
+        response = None
+        fetch_started = time.monotonic()
+
         try:
             headers = {
                 "User-Agent": cls.USER_AGENT,
@@ -128,11 +134,24 @@ class WebpageAnalyzer:
 
             # Safe chunked reading up to 1MB
             raw_bytes = bytearray()
-            for chunk in response.iter_content(chunk_size=8192):
+            # read1() returns as soon as *some* data arrives (one socket read, still
+            # bounded by the per-read timeout). iter_content(8192) blocks inside a single
+            # read until 8 KiB or EOF arrive, so a deadline checked between chunks never
+            # fired against a server trickling bytes.
+            while True:
+                chunk = response.raw.read1(8192, decode_content=True)
+                if not chunk:
+                    break
                 raw_bytes.extend(chunk)
                 if len(raw_bytes) > cls.MAX_CONTENT_SIZE:
                     evidence["findings"].append("Response truncated at 1MB limit")
                     break
+                if time.monotonic() - fetch_started > cls.MAX_FETCH_SECONDS:
+                    # Headers/redirect evidence above is preserved; body is incomplete.
+                    evidence["status"] = "TIMEOUT"
+                    evidence["error"] = (f"Response body not received within {cls.MAX_FETCH_SECONDS:.0f}s "
+                                         f"({len(raw_bytes)} bytes read)")
+                    return evidence
 
             encoding = response.encoding or 'utf-8'
             try:
@@ -161,6 +180,10 @@ class WebpageAnalyzer:
             evidence["status"] = "ERROR"
             evidence["error"] = f"Unexpected analysis error: {str(e)}"
             logger.exception("Webpage analysis error")
+        finally:
+            if response is not None:
+                response.close()
+            session.close()
 
         return evidence
 

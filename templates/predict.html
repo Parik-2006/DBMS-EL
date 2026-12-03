@@ -289,6 +289,20 @@
     color: #718096;
   }
 
+  /* Loading indicator */
+  .analysis-progress {
+    display: flex; align-items: center; gap: 14px;
+    margin-top: 18px; padding: 14px 16px;
+    background: #f0f5ff; border: 1px solid #c9d8f5; border-radius: 8px;
+  }
+  .progress-spinner {
+    width: 28px; height: 28px; flex: 0 0 28px;
+    border: 3px solid #c9d8f5; border-top-color: #2b6cb0; border-radius: 50%;
+    animation: predict-spin 0.9s linear infinite;
+  }
+  @keyframes predict-spin { to { transform: rotate(360deg); } }
+  .predict-submit-btn[disabled] { opacity: 0.7; cursor: progress; }
+
   /* Form submit button spacing */
   .predict-submit-btn {
     margin-top: 15px;
@@ -309,15 +323,40 @@
       <div class="row">
         <div class="col-md-7">
           <div class="contact_form">
-            <form method="post" action="">
+            <form method="post" action="" id="predict-form">
               {% csrf_token %}
+              <input type="hidden" name="submission_token" value="{{ submission_token }}">
               <textarea name="url" rows="4" cols="80"
                 placeholder="Enter URL to check (e.g. https://example.com)" required></textarea>
 
-              <button type="submit" class="predict-submit-btn">
-                Predict
+              <button type="submit" class="predict-submit-btn" id="predict-submit">
+                <span class="btn-label">Predict</span>
+                <span class="btn-busy" style="display:none;">
+                  <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                  Analysing&hellip;
+                </span>
               </button>
             </form>
+
+            <div id="analysis-progress" class="analysis-progress" role="status" aria-live="polite" style="display:none;">
+              <div class="progress-spinner" aria-hidden="true"></div>
+              <div>
+                <strong>Analysis in progress&hellip;</strong>
+                <div class="small text-muted">
+                  Primary Analysis takes about a second. If its confidence is below the threshold,
+                  Secondary Deep Analysis inspects the page, network, threat intelligence and AI evidence,
+                  which can take up to about {{ secondary_budget_seconds|default:45 }} seconds.
+                  Please keep this page open and do not resubmit.
+                </div>
+              </div>
+            </div>
+
+            {% if error %}
+            <div class="alert alert-danger mt-3" role="alert">{{ error }}</div>
+            {% endif %}
+            {% for level, text in notices %}
+            <div class="alert alert-{{ level }} mt-3" role="alert">{{ text }}</div>
+            {% endfor %}
 
             {% if prediction %}
             <div class="report-container {% if is_confident %}border-confident{% else %}border-uncertain{% endif %}">
@@ -328,11 +367,11 @@
               <!-- CONFIDENT RESULT -->
               <div class="confident-card">
                 <div class="card-header-row">
-                  <span class="label-upper">INITIAL ML EVALUATION</span>
+                  <span class="label-upper">PRIMARY ANALYSIS</span>
                   <span class="badge badge-success badge-confident">CONFIDENT</span>
                 </div>
                 <div class="prediction-row">
-                  <strong class="pred-label">Initial ML Prediction:</strong> <span class="prediction-value">{{ prediction_type }}</span>
+                  <strong class="pred-label">Primary Analysis Prediction:</strong> <span class="prediction-value">{{ prediction_type }}</span>
                 </div>
                 <div class="confidence-row">
                   <strong>Model Confidence:</strong> <span class="confidence-value">{{ confidence }}</span> &ge; 75.00% threshold
@@ -346,24 +385,28 @@
 
               {% else %}
               <!-- UNCERTAIN RESULT WITH DEEP FALLBACK ANALYSIS -->
-              <!-- Stage 1: Initial ML Assessment -->
+              <!-- Stage 1: Primary Analysis -->
               <div class="stage1-card">
                 <div class="card-header-row">
-                  <span class="label-upper">STAGE 1 &mdash; INITIAL ML EVALUATION</span>
+                  <span class="label-upper">STAGE 1 &mdash; PRIMARY ANALYSIS</span>
                   <span class="badge badge-uncertain">UNCERTAIN (&lt; 75%)</span>
                 </div>
                 <div class="content-row">
-                  <strong>Initial ML Prediction:</strong> <span class="highlight">{{ initial_prediction }}</span> &nbsp;|&nbsp;
+                  <strong>Primary Analysis Prediction:</strong> <span class="highlight">{{ initial_prediction }}</span> &nbsp;|&nbsp;
                   <strong>Confidence:</strong> <span class="highlight">{{ initial_confidence }}</span>
-                  <span class="text-muted small">(Below 75% threshold &rarr; routed to Nikhil Fallback)</span>
+                  <span class="text-muted small">(Below 75% threshold &rarr; routed to Secondary Deep Analysis)</span>
                 </div>
               </div>
 
-              <!-- Stage 2: Fallback Deep Analysis Modules Status -->
+              <!-- Stage 2: Secondary Deep Analysis collectors -->
               <div class="stage2-card">
                 <div class="card-header-row">
-                  <span class="label-upper">STAGE 2 &mdash; DEEP EVIDENCE COLLECTORS</span>
+                  <span class="label-upper">STAGE 2 &mdash; SECONDARY DEEP ANALYSIS</span>
+                  {% if investigation_complete is False %}
+                  <span class="badge badge-warning" title="{{ incomplete_reasons|join:'; ' }}">INCOMPLETE</span>
+                  {% else %}
                   <span class="badge badge-completed">COMPLETED</span>
+                  {% endif %}
                 </div>
                 <div class="row modules-grid">
                   <div class="col-sm-6 module-item">
@@ -389,7 +432,7 @@
                     {% if module_statuses.visual == 'SUCCESS' %}
                     <span class="badge badge-success">SUCCESS</span>
                     {% else %}
-                    <span class="badge badge-secondary" title="Browser automation offline/isolated">UNAVAILABLE</span>
+                    <span class="badge badge-secondary" title="Browser automation offline/isolated">{{ module_statuses.visual|default:'UNAVAILABLE' }}</span>
                     {% endif %}
                   </div>
                   <div class="col-sm-6 module-item">
@@ -487,10 +530,25 @@
                 </div>
                 {% endif %}
 
-                {% if mongo_ref %}
                 <p class="mongo-ref">
-                  <strong>MongoDB Case Reference:</strong> <code>{{ mongo_ref }}</code>
+                  <strong>Forensic evidence:</strong>
+                  {% if forensic_status == 'STORED' %}
+                  <span class="badge badge-success">STORED</span> MongoDB case reference <code>{{ mongo_ref }}</code>
+                  {% elif forensic_status == 'NOT_CONFIGURED' %}
+                  <span class="badge badge-secondary">NOT CONFIGURED</span> kept in server memory only
+                  {% else %}
+                  <span class="badge badge-warning">NOT STORED</span> MongoDB unreachable &mdash; kept in server memory only
+                  {% endif %}
                 </p>
+                {% if collector_timings %}
+                <details class="mt-2 small text-muted">
+                  <summary>Timing: Primary Analysis {{ primary_seconds }}s &middot; Secondary Deep Analysis {{ secondary_seconds }}s</summary>
+                  <ul class="mb-0">
+                    {% for name, t in collector_timings.items %}
+                    <li>{{ name }}: {{ t.seconds }}s ({{ t.status }}{% if t.limit %}, limit {{ t.limit }}s{% endif %})</li>
+                    {% endfor %}
+                  </ul>
+                </details>
                 {% endif %}
 
                 {% if threat_intel_display %}
@@ -515,7 +573,7 @@
               <!-- Stage 4: Final Fallback Classification -->
               <div class="stage4-card {% if final_classification == 'Phishing' %}border-phishing{% elif final_classification == 'Malware' %}border-malware{% elif final_classification == 'Defacement' %}border-defacement{% elif final_classification == 'Benign' %}border-benign{% endif %}">
                 <div class="card-header-row">
-                  <span class="label-upper">STAGE 4 &mdash; FINAL FALLBACK CLASSIFICATION</span>
+                  <span class="label-upper">STAGE 4 &mdash; FINAL CLASSIFICATION</span>
                   <span class="badge badge-{% if risk_level == 'CRITICAL' %}danger{% elif risk_level == 'HIGH' %}warning{% elif risk_level == 'MEDIUM' %}secondary{% else %}success{% endif %} risk-badge">
                     RISK: {{ risk_level }} (Score: {{ risk_score }})
                   </span>
@@ -524,7 +582,7 @@
                   <h4 class="final-class {% if final_classification == 'Phishing' %}text-phishing{% elif final_classification == 'Malware' %}text-malware{% elif final_classification == 'Defacement' %}text-defacement{% elif final_classification == 'Benign' %}text-benign{% endif %}">
                     {{ final_classification }}
                   </h4>
-                  <span class="initial-ref">(Separated from initial ML: {{ initial_prediction }})</span>
+                  <span class="initial-ref">(Primary Analysis: {{ initial_prediction }})</span>
                 </div>
                 <div class="mt-2 text-muted small" style="font-size: 11px;">
                   Final classification based on corroborated available evidence
@@ -547,4 +605,27 @@
   <!-- end contact section -->
 </div>
 
+<script>
+  (function () {
+    var form = document.getElementById('predict-form');
+    if (!form) return;
+    var button = document.getElementById('predict-submit');
+    var progress = document.getElementById('analysis-progress');
+    function setBusy(busy) {
+      form.dataset.submitting = busy ? '1' : '';
+      button.disabled = busy;
+      button.setAttribute('aria-busy', busy ? 'true' : 'false');
+      button.querySelector('.btn-label').style.display = busy ? 'none' : '';
+      button.querySelector('.btn-busy').style.display = busy ? '' : 'none';
+      progress.style.display = busy ? 'flex' : 'none';
+    }
+    form.addEventListener('submit', function (event) {
+      // One submission per rendered form: blocks double clicks / Enter + click.
+      if (form.dataset.submitting === '1') { event.preventDefault(); return; }
+      setBusy(true);
+    });
+    // Restored from the back/forward cache: re-enable the form.
+    window.addEventListener('pageshow', function (event) { if (event.persisted) setBusy(false); });
+  })();
+</script>
 {% endblock %}

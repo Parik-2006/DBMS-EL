@@ -215,10 +215,17 @@ class FallbackIntegrationService:
             scan.completed_at = timezone.now()
             scan.save()
             
+            # 'success' means the SQL classification records were written. Forensic
+            # evidence persistence (MongoDB) is reported separately and never implied.
+            forensic_status = result_data.get('forensic_status') or (
+                'STORED' if mongo_ref else 'UNKNOWN')
             return {
                 'success': True,
                 'scan_id': scan_id,
-                'message': f'Scan {scan_id} completed. Final classification: {final_classification} (Risk: {risk_score:.2f})',
+                'classification_persisted': True,
+                'forensic_status': forensic_status,
+                'message': (f'Scan {scan_id} classification saved: {final_classification} '
+                            f'(Risk: {risk_score:.2f}); forensic evidence: {forensic_status}'),
                 'errors': errors if errors else None
             }
         
@@ -331,10 +338,8 @@ class FallbackIntegrationService:
         evidence_data = result_data.get('evidence_data')
         if not evidence_data:
             try:
-                repo = MongoDBRepository()
-                evidence_data = repo.get_evidence(scan.id)
-                if hasattr(repo, "client") and repo.client:
-                    repo.client.close()
+                # Shared, backed-off client: never close it here.
+                evidence_data = MongoDBRepository().get_evidence(scan.id)
             except Exception as e:
                 logger.debug("Could not retrieve evidence from MongoDB for scan %s: %s", scan.id, e)
                 evidence_data = None
@@ -653,10 +658,8 @@ class FallbackIntegrationService:
 
         if not ai_data:
             try:
-                repo = MongoDBRepository()
-                mongo_doc = repo.get_evidence(scan.id)
-                if hasattr(repo, "client") and repo.client:
-                    repo.client.close()
+                # Shared, backed-off client: never close it here.
+                mongo_doc = MongoDBRepository().get_evidence(scan.id)
                 if mongo_doc and 'ai_analysis' in mongo_doc:
                     ai_data = mongo_doc.get('ai_analysis')
             except Exception as e:

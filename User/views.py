@@ -5,6 +5,9 @@ from datetime import datetime
 from django.contrib.auth.models import User,auth
 from django.contrib import messages
 from .models import MaliciousBot
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Always import these basic modules
 import re
@@ -69,7 +72,7 @@ def extract_root_domain(url):
                 return parts[-2]
             return domain
     except Exception as e:
-        print(f"Error extracting root domain from {url}: {e}")
+        logger.warning("Root domain extraction failed: %s", type(e).__name__)
         return "unknown"
 
 # Define feature extraction functions if ML is available
@@ -331,7 +334,7 @@ def index(request):
 def register(request):
     if request.method == 'POST':
         try:
-            print(f"[REGISTER] Starting POST request")
+            logger.debug("register: POST received")
             
             # Get form data
             try:
@@ -339,46 +342,42 @@ def register(request):
                 email = request.POST.get('email', '').strip()
                 password = request.POST.get('password', '')
                 password2 = request.POST.get('password2', '')
-                print(f"[REGISTER] Form data received: username={username}, email={email}")
             except Exception as e:
-                print(f"[REGISTER] Error getting form data: {str(e)}")
-                print(traceback.format_exc())
+                logger.exception("register: could not read form data")
                 return render(request, 'register.html')
 
             # Validate inputs
             if not username or not email or not password:
-                print(f"[REGISTER] Validation failed: missing fields")
+                logger.info("register: rejected (missing fields)")
                 messages.error(request, 'All fields are required')
                 return render(request, 'register.html')
 
             # Check password match
             if password != password2:
-                print(f"[REGISTER] Passwords do not match")
+                logger.info("register: rejected (password mismatch)")
                 messages.info(request, 'Password not matching')
                 return render(request, 'register.html')
 
             # Check email exists
             try:
                 if User.objects.filter(email=email).exists():
-                    print(f"[REGISTER] Email already exists: {email}")
+                    logger.info("register: rejected (email already registered)")
                     messages.info(request, 'Email already exists')
                     return render(request, 'register.html')
             except Exception as e:
-                print(f"[REGISTER] Error checking email: {str(e)}")
-                print(traceback.format_exc())
-                messages.error(request, f'Database error while checking email: {str(e)}')
+                logger.exception("register: database error while checking email")
+                messages.error(request, 'A database error occurred. Please try again.')
                 return render(request, 'register.html')
 
             # Check username exists
             try:
                 if User.objects.filter(username=username).exists():
-                    print(f"[REGISTER] Username already exists: {username}")
+                    logger.info("register: rejected (username taken)")
                     messages.info(request, 'Username already exists')
                     return render(request, 'register.html')
             except Exception as e:
-                print(f"[REGISTER] Error checking username: {str(e)}")
-                print(traceback.format_exc())
-                messages.error(request, f'Database error while checking username: {str(e)}')
+                logger.exception("register: database error while checking username")
+                messages.error(request, 'A database error occurred. Please try again.')
                 return render(request, 'register.html')
 
             # Create user in control database and provision isolated user MySQL database
@@ -386,23 +385,19 @@ def register(request):
             try:
                 import time
                 t0 = time.perf_counter()
-                print(f"[REGISTER] Creating user: {username}")
                 created_user = User.objects.create_user(username=username, email=email, password=password)
                 t_user = time.perf_counter()
-                print(f"[REGISTER-TIMING] User creation took {(t_user - t0):.3f}s: {username}")
                 
                 # Provision dedicated MySQL database for this user
                 from User.db_manager import ensure_user_database
                 ensure_user_database(created_user)
                 t_prov = time.perf_counter()
-                print(f"[REGISTER-TIMING] Database provisioning took {(t_prov - t_user):.3f}s (total registration: {(t_prov - t0):.3f}s)")
-                
-                print(f"[REGISTER] User and database created successfully: {username}")
+                logger.info("register: user id=%s created (user %.3fs, workspace provisioning %.3fs)",
+                            created_user.id, t_user - t0, t_prov - t_user)
                 messages.success(request, 'Registration successful! Please login.')
                 return HttpResponseRedirect('/login')
             except Exception as e:
-                print(f"[REGISTER] Error during user or database creation: {str(e)}")
-                print(traceback.format_exc())
+                logger.exception("register: user or workspace creation failed")
                 if created_user and created_user.id:
                     try:
                         created_user.delete()
@@ -413,8 +408,7 @@ def register(request):
 
 
         except Exception as e:
-            print(f"[REGISTER] CRITICAL ERROR: {str(e)}")
-            print(traceback.format_exc())
+            logger.exception("register: unexpected error")
             messages.error(request, 'An error occurred during registration')
             return render(request, 'register.html')
     else:
@@ -423,43 +417,38 @@ def register(request):
 def login(request):
     if request.method == 'POST':
         try:
-            print(f"[LOGIN] Starting POST request")
+            logger.debug("login: POST received")
             
             try:
                 username = request.POST.get('username', '').strip()
                 password = request.POST.get('password', '')
-                print(f"[LOGIN] Form data received: username={username}")
             except Exception as e:
-                print(f"[LOGIN] Error getting form data: {str(e)}")
-                print(traceback.format_exc())
+                logger.exception("login: could not read form data")
                 return render(request, 'login.html')
 
             if not username or not password:
-                print(f"[LOGIN] Validation failed: missing fields")
+                logger.info("login: rejected (missing fields)")
                 messages.error(request, 'Username and password are required')
                 return render(request, 'login.html')
 
             try:
-                print(f"[LOGIN] Authenticating user: {username}")
                 user = auth.authenticate(username=username, password=password)
                 
                 if user is not None:
-                    print(f"[LOGIN] Authentication successful for: {username}")
+                    logger.info("login: success user id=%s", user.id)
                     auth.login(request, user)
                     messages.success(request, f'Welcome back, {username}!')
                     return HttpResponseRedirect('/predict')
                 else:
-                    print(f"[LOGIN] Authentication failed for: {username}")
+                    logger.info("login: authentication failed")
                     messages.info(request, 'Invalid credentials')
                     return render(request, 'login.html')
             except Exception as e:
-                print(f"[LOGIN] Error during authentication: {str(e)}")
-                print(traceback.format_exc())
-                messages.error(request, f'Authentication error: {str(e)}')
+                logger.exception("login: authentication error")
+                messages.error(request, 'Authentication is temporarily unavailable. Please try again.')
                 return render(request, 'login.html')
         except Exception as e:
-            print(f"[LOGIN] CRITICAL ERROR: {str(e)}")
-            print(traceback.format_exc())
+            logger.exception("login: unexpected error")
             messages.error(request, 'An error occurred during login')
             return render(request, 'login.html')
     else:
@@ -468,47 +457,42 @@ def login(request):
 def adminlogin(request):
     if request.method == 'POST':
         try:
-            print(f"[ADMINLOGIN] Starting POST request")
+            logger.debug("adminlogin: POST received")
             
             try:
                 username = request.POST.get('username', '').strip()
                 password = request.POST.get('password', '')
-                print(f"[ADMINLOGIN] Form data received: username={username}")
             except Exception as e:
-                print(f"[ADMINLOGIN] Error getting form data: {str(e)}")
-                print(traceback.format_exc())
+                logger.exception("adminlogin: could not read form data")
                 return render(request, 'adminlogin.html')
 
             if not username or not password:
-                print(f"[ADMINLOGIN] Validation failed: missing fields")
+                logger.info("adminlogin: rejected (missing fields)")
                 messages.error(request, 'Username and password are required')
                 return render(request, 'adminlogin.html')
 
             try:
-                print(f"[ADMINLOGIN] Authenticating admin user: {username}")
                 user = auth.authenticate(username=username, password=password)
 
                 if user is not None and user.is_superuser:
-                    print(f"[ADMINLOGIN] Admin authentication successful for: {username}")
+                    logger.info("adminlogin: success user id=%s", user.id)
                     auth.login(request, user)
                     messages.success(request, f'Welcome Admin, {username}!')
                     return HttpResponseRedirect('/adminhome')
                 elif user is not None:
-                    print(f"[ADMINLOGIN] User authenticated but not admin: {username}")
+                    logger.warning("adminlogin: non-admin user id=%s refused", user.id)
                     messages.info(request, 'User authenticated but not an admin')
                     return render(request, 'adminlogin.html')
                 else:
-                    print(f"[ADMINLOGIN] Authentication failed for: {username}")
+                    logger.info("adminlogin: authentication failed")
                     messages.info(request, 'Invalid credentials')
                     return render(request, 'adminlogin.html')
             except Exception as e:
-                print(f"[ADMINLOGIN] Error during authentication: {str(e)}")
-                print(traceback.format_exc())
-                messages.error(request, f'Authentication error: {str(e)}')
+                logger.exception("adminlogin: authentication error")
+                messages.error(request, 'Authentication is temporarily unavailable. Please try again.')
                 return render(request, 'adminlogin.html')
         except Exception as e:
-            print(f"[ADMINLOGIN] CRITICAL ERROR: {str(e)}")
-            print(traceback.format_exc())
+            logger.exception("adminlogin: unexpected error")
             messages.error(request, 'An error occurred during admin login')
             return render(request, 'adminlogin.html')
     else:
@@ -526,204 +510,244 @@ def adminhome(request):
         messages.error(request, 'An error occurred accessing admin home')
         return HttpResponseRedirect('/adminlogin')
 
-def predict(request):
-    if request.method == 'POST':
+# ---------------------------------------------------------------------------
+# Prediction (Primary Analysis -> optional Secondary Deep Analysis)
+# ---------------------------------------------------------------------------
+PREDICT_RESULT_TTL_SECONDS = 15 * 60
+_SUBMISSION_TOKEN_RE = re.compile(r'^[0-9a-f]{32}$')
+
+
+def _new_submission_token():
+    import uuid
+    return uuid.uuid4().hex
+
+
+def _render_predict(request, context=None):
+    """Render predict.html with a fresh one-time submission token."""
+    ctx = dict(context or {})
+    ctx['submission_token'] = _new_submission_token()
+    # Read directly (not via FallbackOrchestrator) so GET /predict does not import
+    # every collector module; default mirrors FallbackOrchestrator.MAX_TOTAL_SECONDS.
+    try:
+        budget = int(float(os.environ.get('SECONDARY_ANALYSIS_MAX_SECONDS', 45)))
+    except ValueError:
+        budget = 45
+    ctx.setdefault('secondary_budget_seconds', budget)
+    return render(request, 'predict.html', ctx)
+
+
+def _await_original_submission(result_key, request):
+    """A duplicate POST of an in-flight submission: wait for the original's result
+    instead of starting a second investigation (no second Scan row)."""
+    import time
+    from User.services.nikhil.orchestration_service import FallbackOrchestrator
+    from django.core.cache import cache
+    deadline = time.monotonic() + FallbackOrchestrator.budget_seconds() + 30
+    while time.monotonic() < deadline:
+        stored = cache.get(result_key)
+        if stored is not None:
+            ctx = dict(stored)
+            ctx['notices'] = list(ctx.get('notices', [])) + [
+                ('info', 'This form was submitted more than once; showing the result of the '
+                         'original submission instead of running a second analysis.')]
+            return ctx
+        time.sleep(0.25)
+    return {'notices': [('warning', 'This URL is still being analysed from an earlier submission. '
+                                    'Its result will appear in History when it finishes.')]}
+
+
+def _run_prediction(request, url, user):
+    """Primary Analysis and, when uncertain, Secondary Deep Analysis. Returns template context."""
+    import time
+    from User.models import Domain, URL
+    from User.services import get_confidence_threshold
+    from User.services.ml_service import MLPredictionService
+    from User.services.fallback_service import FallbackIntegrationService
+    from User.services.nikhil.nikhil_service import NikhilService
+
+    notices = []
+    t_primary = time.perf_counter()
+    if not model_trained:
+        logger.info("predict: training Primary Analysis model on first request")
+        if not train_model():
+            logger.error("predict: Primary Analysis model training failed")
+            return {'error': 'The Primary Analysis model could not be loaded. Please try again later.'}
+
+    # 1. Normalize Domain and URL in the tenant database
+    pri_domain = extract_root_domain(url)
+    domain_obj, _ = Domain.objects.get_or_create(
+        domain_name=str(pri_domain),
+        defaults={'tld': os.path.splitext(str(pri_domain))[1] or None}
+    )
+    url_obj, _ = URL.objects.get_or_create(url=url, defaults={'domain': domain_obj, 'source': 'USER_SCAN'})
+
+    # 2-3. Scan record + Primary Analysis (RandomForest)
+    scan = MLPredictionService.create_scan_record(url_obj, user=user)
+    pred_data = MLPredictionService.make_prediction(pipeline, url, scan)
+    initial_prediction = pred_data['predicted_class']
+    initial_confidence_float = pred_data['confidence']
+    initial_confidence_str = f"{initial_confidence_float * 100:.2f}%"
+    is_confident = pred_data['is_confident']
+    threshold = get_confidence_threshold()
+    primary_seconds = time.perf_counter() - t_primary
+    logger.info("predict: scan %s Primary Analysis=%s confidence=%.4f threshold=%.2f confident=%s (%.2fs)",
+                scan.id, initial_prediction, initial_confidence_float, threshold, is_confident, primary_seconds)
+
+    context = {'url': url, 'scan_id': scan.id, 'primary_seconds': f"{primary_seconds:.2f}"}
+
+    if is_confident:
+        prediction_result = f"URL classified as: {initial_prediction} (Confidence: {initial_confidence_str})"
         try:
-            print(f"[PREDICT] Starting POST request")
-            
-            # Get and validate URL
-            try:
-                url = request.POST.get('url', '').strip()
-                user = request.user
-                print(f"[PREDICT] URL received: {url}, User: {user}")
-            except Exception as e:
-                print(f"[PREDICT] Error getting form data: {str(e)}")
-                print(traceback.format_exc())
-                return render(request, 'predict.html')
+            MaliciousBot.objects.create(
+                user=user, url=url, prediction=prediction_result,
+                prediction_type=initial_prediction, confidence=initial_confidence_str)
+        except Exception:
+            logger.exception("predict: scan %s history row could not be saved", scan.id)
+            notices.append(('warning', 'The result was produced but could not be added to your History.'))
+        context.update({
+            'is_confident': True,
+            'status': 'CONFIDENT',
+            'prediction': prediction_result,
+            'prediction_type': initial_prediction,
+            'confidence': initial_confidence_str,
+            'model_name': 'RandomForest',
+            'notices': notices,
+        })
+        return context
 
-            # Validate URL input
-            if not url:
-                print(f"[PREDICT] URL is empty")
-                messages.error(request, 'URL cannot be empty')
-                return render(request, 'predict.html')
+    # UNCERTAIN -> Secondary Deep Analysis
+    logger.info("predict: scan %s uncertain — starting Secondary Deep Analysis", scan.id)
+    t_secondary = time.perf_counter()
+    analysis_result = NikhilService().analyze_uncertain_url({
+        'scan_id': scan.id,
+        'url': url,
+        'initial_prediction': initial_prediction,
+        'initial_confidence': initial_confidence_float,
+        'scan_status': 'UNCERTAIN',
+        'pari_features': pred_data.get('pari_features'),
+    })
+    secondary_seconds = time.perf_counter() - t_secondary
 
-            if not user.is_authenticated:
-                print(f"[PREDICT] User not authenticated")
-                messages.error(request, 'You must be logged in to make predictions')
-                return HttpResponseRedirect('/login')
+    fallback_processed = FallbackIntegrationService.process_fallback_result(analysis_result)
+    forensic_status = analysis_result.get('forensic_status', 'UNKNOWN')
+    investigation_complete = analysis_result.get('investigation_complete', True)
+    incomplete_reasons = analysis_result.get('incomplete_reasons', [])
+    logger.info("predict: scan %s Secondary Deep Analysis %.2fs; classification saved=%s; "
+                "forensic evidence=%s; complete=%s",
+                scan.id, secondary_seconds, fallback_processed.get('success'), forensic_status,
+                investigation_complete)
+    if not fallback_processed.get('success'):
+        logger.error("predict: scan %s result not saved: %s", scan.id, fallback_processed.get('message'))
 
-            prediction_result = None
-            prediction_type = None
-            confidence = None
+    final_classification = analysis_result.get('final_classification', 'Unknown')
+    risk_level = analysis_result.get('risk_level', 'MEDIUM')
+    risk_score = analysis_result.get('risk_score', 0.5)
 
-            if not ML_AVAILABLE:
-                # Mock response for local development
-                print(f"[PREDICT] ML not available - using mock response")
-                messages.warning(request, 'Running in mock mode - ML dependencies not available')
-                prediction_result = "Mock prediction: URL appears safe (ML not available)"
-                prediction_type = "Safe"
-                confidence = "N/A"
-                return render(request, 'predict.html', {
-                    'prediction': prediction_result,
-                    'url': url,
-                    'prediction_type': prediction_type,
-                    'is_confident': True,
-                    'confidence': confidence
-                })
-            else:
-                # Lazy train model on first prediction if not already trained
-                if not model_trained:
-                    print(f"[PREDICT] Training model on first prediction request...")
-                    messages.info(request, 'Training model on first request... Please wait.')
-                    if not train_model():
-                        print(f"[PREDICT] Model training failed")
-                        messages.error(request, 'Failed to train prediction model')
-                        return render(request, 'predict.html')
-                    print(f"[PREDICT] Model trained successfully")
-
-                from User.models import Domain, URL, Scan, Prediction
-                from User.services import get_confidence_threshold
-                from User.services.ml_service import MLPredictionService
-                from User.services.fallback_service import FallbackIntegrationService
-                from User.services.nikhil.nikhil_service import NikhilService
-
-                # 1. Normalize Domain and URL in database
-                pri_domain = extract_root_domain(url)
-                domain_obj, _ = Domain.objects.get_or_create(
-                    domain_name=str(pri_domain),
-                    defaults={'tld': os.path.splitext(str(pri_domain))[1] or None}
-                )
-                url_obj, _ = URL.objects.get_or_create(
-                    url=url,
-                    defaults={'domain': domain_obj, 'source': 'USER_SCAN'}
-                )
-
-                # 2. Create Scan record
-                scan = MLPredictionService.create_scan_record(url_obj, user=user if user.is_authenticated else None)
-
-                # 3. Make ML prediction using PARI MLPredictionService
-                pred_data = MLPredictionService.make_prediction(pipeline, url, scan)
-                initial_prediction = pred_data['predicted_class']
-                initial_confidence_float = pred_data['confidence']
-                initial_confidence_str = f"{initial_confidence_float * 100:.2f}%"
-                is_confident = pred_data['is_confident']
-                threshold = get_confidence_threshold()
-
-                print(f"[PREDICT] Scan {scan.id} prediction: {initial_prediction}, Confidence: {initial_confidence_str}, Threshold: {threshold:.2f}, Confident: {is_confident}")
-
-                context = {
-                    'url': url,
-                    'scan_id': scan.id,
-                }
-
-                # 4. Check confidence threshold
-                if is_confident:
-                    # CONFIDENT CASE (confidence >= 0.75)
-                    print(f"[PREDICT] Scan {scan.id} is CONFIDENT - directly storing structured result")
-                    prediction_result = f"URL classified as: {initial_prediction} (Confidence: {initial_confidence_str})"
-                    prediction_type = initial_prediction
-                    messages.success(request, f'Prediction completed: {initial_prediction} ({initial_confidence_str})')
-
-                    # Save to MaliciousBot table for prediction history
-                    try:
-                        MaliciousBot.objects.create(
-                            user=user if user.is_authenticated else None,
-                            url=url,
-                            prediction=prediction_result,
-                            prediction_type=initial_prediction,
-                            confidence=initial_confidence_str
-                        )
-                    except Exception as e:
-                        print(f"[PREDICT] MaliciousBot save error: {e}")
-
-                    context.update({
-                        'is_confident': True,
-                        'status': 'CONFIDENT',
-                        'prediction': prediction_result,
-                        'prediction_type': initial_prediction,
-                        'confidence': initial_confidence_str,
-                        'model_name': 'RandomForest'
-                    })
-
-                else:
-                    # UNCERTAIN CASE (confidence < 0.75) - Route to Nikhil fallback
-                    print(f"[PREDICT] Scan {scan.id} is UNCERTAIN ({initial_confidence_str} < {threshold:.2%}) - Routing to Nikhil fallback")
-                    
-                    # Invoke Nikhil deep analysis
-                    nikhil_svc = NikhilService()
-                    analysis_result = nikhil_svc.analyze_uncertain_url({
-                        'scan_id': scan.id,
-                        'url': url,
-                        'initial_prediction': initial_prediction,
-                        'initial_confidence': initial_confidence_float,
-                        'scan_status': 'UNCERTAIN',
-                        'pari_features': pred_data.get('pari_features')
-                    })
-
-                    # Process fallback result in SQL database
-                    fallback_processed = FallbackIntegrationService.process_fallback_result(analysis_result)
-                    print(f"[PREDICT] Fallback processing result: {fallback_processed}")
-
-                    final_classification = analysis_result.get('final_classification', 'Unknown')
-                    risk_level = analysis_result.get('risk_level', 'MEDIUM')
-                    risk_score = analysis_result.get('risk_score', 0.5)
-                    evidence_summary = analysis_result.get('evidence_summary', '')
-                    threat_indicators = analysis_result.get('threat_indicators', [])
-                    mongo_ref = analysis_result.get('mongo_document_reference')
-                    corroboration = analysis_result.get('corroboration', {})
-                    module_statuses = analysis_result.get('module_statuses', {})
-                    evidence_breakdown = analysis_result.get('evidence_breakdown', {})
-                    ai_display = analysis_result.get('ai_display', {})
-
-                    prediction_result = f"Deep Analysis Result: {final_classification} (Risk: {risk_level}, Score: {risk_score:.2f})"
-                    prediction_type = final_classification
-                    messages.info(request, f'Deep analysis complete: {final_classification} (Initial: {initial_prediction} @ {initial_confidence_str})')
-
-                    # Save to MaliciousBot table for prediction history
-                    try:
-                        MaliciousBot.objects.create(
-                            user=user if user.is_authenticated else None,
-                            url=url,
-                            prediction=f"Initial: {initial_prediction} ({initial_confidence_str}) → Fallback: {final_classification} (Risk: {risk_level}, Score: {risk_score:.2f})",
-                            prediction_type=final_classification,
-                            confidence=f"Initial: {initial_confidence_str}, Risk: {risk_level}"
-                        )
-                    except Exception as e:
-                        print(f"[PREDICT] MaliciousBot save error: {e}")
-
-                    context.update({
-                        'is_confident': False,
-                        'status': 'UNCERTAIN',
-                        'fallback_invoked': True,
-                        'initial_prediction': initial_prediction,
-                        'initial_confidence': initial_confidence_str,
-                        'final_classification': final_classification,
-                        'risk_level': risk_level,
-                        'risk_score': f"{risk_score:.2f}",
-                        'evidence_summary': evidence_summary,
-                        'threat_indicators': threat_indicators,
-                        'mongo_ref': mongo_ref,
-                        'corroboration': corroboration,
-                        'module_statuses': module_statuses,
-                        'evidence_breakdown': evidence_breakdown,
-                        'ai_display': ai_display,
-                        'threat_intel_display': analysis_result.get('threat_intel_display', {}),
-                        'prediction': prediction_result,
-                        'prediction_type': final_classification,
-                        'confidence': f"Initial: {initial_confidence_str} (Below {threshold * 100:.0f}% threshold)"
-                    })
-
-                return render(request, 'predict.html', context)
-
-        except Exception as e:
-            error_msg = f"Critical error in predict: {str(e)}"
-            print(f"[PREDICT] CRITICAL ERROR: {error_msg}")
-            print(traceback.format_exc())
-            messages.error(request, error_msg)
-            return render(request, 'predict.html', {'error': error_msg})
-
+    if not investigation_complete:
+        notices.append(('warning', 'Secondary Deep Analysis was incomplete — '
+                        + '; '.join(incomplete_reasons)
+                        + '. The result is based only on the evidence that could be collected'
+                        + (' and needs review.' if final_classification == 'Unknown' else '.')))
+    if not fallback_processed.get('success'):
+        notices.append(('danger', 'The analysis finished, but its result could not be saved to the scan '
+                                  'database. It will not appear in investigation records.'))
+    if forensic_status == 'STORED':
+        pass
+    elif forensic_status == 'NOT_CONFIGURED':
+        notices.append(('info', 'Forensic evidence storage (MongoDB) is not configured; the detailed '
+                                'evidence was kept in server memory only.'))
     else:
-        return render(request, 'predict.html')
+        notices.append(('warning', 'The classification was saved, but the detailed forensic evidence could '
+                                   'not be stored in MongoDB (database unreachable). It is kept temporarily '
+                                   'in server memory only and will be lost on restart.'))
+
+    try:
+        MaliciousBot.objects.create(
+            user=user, url=url,
+            prediction=(f"Primary Analysis: {initial_prediction} ({initial_confidence_str}) → "
+                        f"Secondary Deep Analysis: {final_classification} "
+                        f"(Risk: {risk_level}, Score: {risk_score:.2f})"),
+            prediction_type=final_classification,
+            confidence=f"Initial: {initial_confidence_str}, Risk: {risk_level}")
+    except Exception:
+        logger.exception("predict: scan %s history row could not be saved", scan.id)
+        notices.append(('warning', 'The result was produced but could not be added to your History.'))
+
+    context.update({
+        'is_confident': False,
+        'status': 'UNCERTAIN',
+        'fallback_invoked': True,
+        'initial_prediction': initial_prediction,
+        'initial_confidence': initial_confidence_str,
+        'final_classification': final_classification,
+        'risk_level': risk_level,
+        'risk_score': f"{risk_score:.2f}",
+        'evidence_summary': analysis_result.get('evidence_summary', ''),
+        'threat_indicators': analysis_result.get('threat_indicators', []),
+        'mongo_ref': analysis_result.get('mongo_document_reference'),
+        'forensic_status': forensic_status,
+        'investigation_complete': investigation_complete,
+        'incomplete_reasons': incomplete_reasons,
+        'collector_timings': analysis_result.get('collector_timings', {}),
+        'secondary_seconds': f"{secondary_seconds:.2f}",
+        'corroboration': analysis_result.get('corroboration', {}),
+        'module_statuses': analysis_result.get('module_statuses', {}),
+        'evidence_breakdown': analysis_result.get('evidence_breakdown', {}),
+        'ai_display': analysis_result.get('ai_display', {}),
+        'threat_intel_display': analysis_result.get('threat_intel_display', {}),
+        'prediction': (f"Secondary Deep Analysis Result: {final_classification} "
+                       f"(Risk: {risk_level}, Score: {risk_score:.2f})"),
+        'prediction_type': final_classification,
+        'confidence': f"Initial: {initial_confidence_str} (Below {threshold * 100:.0f}% threshold)",
+        'notices': notices,
+    })
+    return context
+
+
+def predict(request):
+    if request.method != 'POST':
+        return _render_predict(request)
+
+    user = request.user
+    if not user.is_authenticated:
+        messages.error(request, 'You must be logged in to make predictions')
+        return HttpResponseRedirect('/login')
+
+    url = (request.POST.get('url') or '').strip()
+    if not url:
+        return _render_predict(request, {'notices': [('danger', 'URL cannot be empty')]})
+
+    if not ML_AVAILABLE:
+        return _render_predict(request, {
+            'prediction': "Mock prediction: URL appears safe (ML not available)",
+            'url': url, 'prediction_type': "Safe", 'is_confident': True, 'confidence': "N/A",
+            'notices': [('warning', 'Running in mock mode - ML dependencies not available')],
+        })
+
+    # Idempotency: each rendered form carries a one-time token. The first POST with a
+    # token claims it atomically; repeats (double click, Enter + click, browser retry
+    # of a dropped connection, page refresh) replay that result instead of creating
+    # another Scan. Scoped per user so tokens cannot cross tenants.
+    from django.core.cache import cache
+    token = (request.POST.get('submission_token') or '').strip().lower()
+    result_key = None
+    if _SUBMISSION_TOKEN_RE.match(token):
+        claim_key = f"predict:claim:{user.id}:{token}"
+        result_key = f"predict:result:{user.id}:{token}"
+        if not cache.add(claim_key, '1', PREDICT_RESULT_TTL_SECONDS):
+            logger.info("predict: duplicate submission suppressed (user id=%s)", user.id)
+            return _render_predict(request, _await_original_submission(result_key, request))
+
+    try:
+        context = _run_prediction(request, url, user)
+    except Exception:
+        logger.exception("predict: unexpected error")
+        context = {'error': 'The analysis could not be completed because of an internal error. '
+                            'Please try again.'}
+    if result_key:
+        cache.set(result_key, context, PREDICT_RESULT_TTL_SECONDS)
+    return _render_predict(request, context)
+
 
 def data(request):
     if not request.user.is_authenticated:
@@ -753,7 +777,7 @@ def data(request):
             for item in user_data:
                 try:
                     ti_info = None
-                    if item.prediction and ('Fallback' in item.prediction or 'Deep Analysis' in item.prediction):
+                    if item.prediction and ('Fallback' in item.prediction or 'Deep Analysis' in item.prediction):  # legacy + current wording
                         try:
                             from User.models import Scan
                             scan = Scan.objects.filter(url__url=item.url).order_by('-id').first()
