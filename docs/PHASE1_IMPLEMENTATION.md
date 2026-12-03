@@ -299,5 +299,5 @@ Phase 1 was merged with the investigation-reliability fixes; `main`, `branch1`, 
 * External TI/LLM providers receive a target only if it is verifiably public (fail closed).
 * `build.sh` refuses pending production migrations unless `ALLOW_BUILD_MIGRATIONS=true`; its executable bit is restored.
 * MySQL fresh install and 0011→0013 upgrade verified on a scratch MySQL 8.0.44 database (now dropped).
-Tests: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` → 199 OK.
+Tests: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` → 202 OK (after the final stabilization).
 Details: `docs/INVESTIGATION_RELIABILITY_REPORT.md`, `docs/COMPLETE_INTEGRATION_REPORT.md`.

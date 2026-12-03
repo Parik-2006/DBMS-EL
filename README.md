@@ -133,6 +133,7 @@ Detailed technical documentation is consolidated under the [`docs/`](docs/) dire
 - [Verification & Validation Report](docs/VERIFICATION.md): historical verification notes (its `tests_local/` suite is git-ignored and not in the repository).
 - [Phase 1 Implementation Report](docs/PHASE1_IMPLEMENTATION.md): tenant isolation, SSRF protection, transactional persistence, API security and hardening (MaliciousBot 2.0).
 - [Investigation Reliability Report](docs/INVESTIGATION_RELIABILITY_REPORT.md): duplicate-submission idempotency, deadlines, MongoDB back-off, completeness guard.
+- [Final Project Verification Report](docs/FINAL_PROJECT_VERIFICATION_REPORT.md): backups, local migrations, test and end-to-end results, MongoDB status.
 - [Complete Integration Report](docs/COMPLETE_INTEGRATION_REPORT.md): branch consolidation, verification results, blockers. Phase 2 is **not** implemented yet (`branch2` is its empty starting point).
 
 ## 🧪 Tests

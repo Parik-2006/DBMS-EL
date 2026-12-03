@@ -237,7 +237,19 @@ operation — restore from backup for a full revert (see `docs/PHASE1_IMPLEMENTA
 
 ## 25. Reproduction commands
 ```bash
-python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test   # 199 tests
+python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test   # 202 tests
 python manage.py test User.test_deployment                                                # default settings
 python manage.py check && python manage.py makemigrations --check --dry-run
 ```
+
+## 26. Final stabilization addendum (2026-12-03)
+* Local MySQL: two verified backup sets; migrations 0012–0014 applied per database (core, guest, users 5/82/83);
+  no rows lost.
+* Additional fixes: isolated test settings no longer re-read the real `.env`; Primary Analysis training independent
+  of the working directory; Secure cookies in production even with `DEBUG`; `NOT_CONFIGURED` forensic status is now
+  a valid stored value (migration 0014) — before this fix such scans stayed `PENDING`.
+* Tests: 140 + 62 (isolated), 78 deployment, 296 `tests_local` on scratch MySQL (earlier 9 failures + 1 error
+  resolved), browser end-to-end 2/2.
+* MongoDB root cause re-verified: the current network blocks TCP 27017 (an unrelated test host on 27017 also times
+  out; 443/8080 open). DNS, configuration and code are correct.
+See `docs/FINAL_PROJECT_VERIFICATION_REPORT.md` for the final stabilization (2026-12-03).

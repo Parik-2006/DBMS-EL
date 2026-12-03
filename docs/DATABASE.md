@@ -330,7 +330,7 @@ WHERE s.id = %s;
 
 ## Integration notes (2026-12-03)
 * **Forensic status.** `pari_scan.forensic_status` records where the MongoDB evidence ended up: `STORED` (durable),
-  `CACHE_ONLY` (tenant-scoped in-process cache, lost on restart), `NOT_CONFIGURED`, `FAILED`, `PENDING`,
+  `CACHE_ONLY` (tenant-scoped in-process cache, lost on restart), `NOT_CONFIGURED` (valid since migration 0014), `FAILED`, `PENDING`,
   `NOT_APPLICABLE`, `MISSING`. The MySQL classification is committed independently of MongoDB.
 * **Cache table.** With `CACHE_BACKEND=database` Django's cache table in `maliciousbot_core` holds rate-limit counters
   and the duplicate-submission claims/results (TTL 15 min); `manage.py createcachetable` creates it.

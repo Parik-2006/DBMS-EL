@@ -93,8 +93,11 @@ plus the investigation-reliability fixes (`docs/INVESTIGATION_RELIABILITY_REPORT
 waits ~30 s per scan for an unreachable MongoDB (shared client + back-off); duplicate submissions no longer create
 duplicate scans; an incomplete investigation is never Benign; `SECONDARY_ANALYSIS_MAX_SECONDS` is not used
 (`NIKHIL_MAX_SECONDS` is). MongoDB Atlas was not verified live (development network blocks TCP 27017). Tests:
-`python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (199) and
+`python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (202) and
 `python manage.py test User.test_deployment` (78). Full details: `docs/COMPLETE_INTEGRATION_REPORT.md`.
+**Final stabilization (2026-12-03):** local MySQL backed up and migrated through 0014 with no data loss; 4 further
+bugs fixed (test isolation from `.env`, cwd-independent model training, production Secure cookies, `NOT_CONFIGURED`
+forensic status); MongoDB blocked only by the network's TCP 27017 filter. See `docs/FINAL_PROJECT_VERIFICATION_REPORT.md`.
 
 ### 1.5 Phase 1 on `branch1` (implemented and locally verified)
 

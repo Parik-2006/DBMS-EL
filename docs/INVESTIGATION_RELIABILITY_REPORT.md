@@ -78,7 +78,7 @@ confidence is below the threshold. Code identifiers (`NikhilService`, `pari_*` t
 | Logging | `test_prediction_logs_contain_no_user_or_url`, `test_registration_and_login_logs_contain_no_username_or_email` |
 | Deployment | `regression_tests/test_deployment_config.py` (gunicorn timeout > budget + wait, shared cache, no auto-deploy, migration gate, no secrets) |
 
-Run: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (199 tests, OK).
+Run: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (202 tests, OK).
 
 ## 4. Performance (local fixture benchmark — not production numbers)
 
@@ -103,3 +103,10 @@ comparable with the fixture numbers above.
 * `CACHE_ONLY` evidence is lost on process restart; it is reported as non-durable for that reason.
 * Live MongoDB Atlas was **not** verified from the development network: outbound TCP 27017 is blocked there
   (see `docs/COMPLETE_INTEGRATION_REPORT.md` §13).
+
+## 6. Addendum (2026-12-03)
+* `NOT_CONFIGURED` was reported by the repository but was not a valid `Scan.forensic_status` choice, so scans run
+  without MongoDB stayed `PENDING`. Fixed with migration 0014 and a regression test.
+* MongoDB on the development network: TCP 27017 is blocked by the network (verified against an unrelated host);
+  evidence is kept as `CACHE_ONLY` and reported as non-durable.
+See `docs/FINAL_PROJECT_VERIFICATION_REPORT.md` for the final stabilization (2026-12-03).
