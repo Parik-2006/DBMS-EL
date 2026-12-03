@@ -7,19 +7,23 @@ implemented and was not started. Terminology: **Primary Analysis** (Random Fores
 
 ## 1. Readiness summary
 
-| Area | Status |
-|---|---|
-| Local MySQL backups (2 verified sets) | PASS |
-| Local migrations 0012, 0013, 0014 on all 5 databases | PASS — no rows lost |
-| DBMS repository on `main` | PASS |
-| Automated tests (isolated SQLite, scratch MySQL, deployment) | PASS — see §6 |
-| Browser end-to-end flow (scratch MySQL) | PASS |
-| Application on real local data | PASS (read-only smoke + a real user scan, §7) |
-| MongoDB Atlas live connection | **BLOCKED** — network blocks TCP 27017 (§5) |
-| Production (Render / Aiven) | NOT TOUCHED — needs backup + gated migration (§9) |
+| Area | Status | Evidence |
+|---|---|---|
+| Local MySQL backups (2 sets) | PASS | restored into scratch DBs; row counts and table checksums identical (§2) |
+| Local migrations 0012, 0013, 0014 on all 5 databases | PASS | per-alias run, no row decreases, 0 FK orphans (§3) |
+| Automated tests (isolated SQLite, scratch MySQL, deployment) | PASS | §6 |
+| Browser end-to-end flow | PASS on **scratch** MySQL with an in-process server; outbound DNS disabled | §7 |
+| Read-only checks on the real local databases | PASS | pages, static assets, tenant reads; row counts unchanged (§7) |
+| Real scan on migrated real data | PASS — scan 112 ran on the **AIML copy at `ee7e765`** (integrated code before this stabilization), not on DBMS `main` | §7 |
+| Application on `localhost:8000` from DBMS `main` | see §12 | |
+| Gemini / OpenRouter, live threat intelligence, Playwright screenshots | **NOT VERIFIED LIVE** — mocked or disabled in every automated run (`VISUAL_ANALYSIS_ENABLED=false` in the scratch runs) | mocked unit/regression tests only |
+| Analyst review, transaction rollback | Verified by unit tests only (`test_analyst_finalizes_needs_review_decision`, `test_failure_rolls_back_everything_and_marks_failed`), not end-to-end | §6 |
+| MongoDB Atlas ping, storage, retrieval | **BLOCKED** — outbound TCP 27017 dropped by the network (packet trace, §5); MongoDB is **not** operational from this laptop | §5 |
+| MongoDB synthetic insert/read/update/cleanup (task items 9–10) | **BLOCKED** — not executed (no TCP connection) | §5 |
+| Production (Render / Aiven) | NOT TOUCHED — needs backup + gated migration | §9 |
 
-The project is ready for local use and demonstration. It is **not** declared production-ready: live MongoDB
-persistence and the production migration are still pending infrastructure steps.
+The project works locally with MySQL and degrades safely without MongoDB. It is **not** declared production-ready:
+live MongoDB persistence, live provider calls and the production migration remain unverified.
 
 ## 2. Backups
 
@@ -88,10 +92,30 @@ tenant), not with a single `migrate`.
 | Local firewall / proxy | no proxy; the only outbound block rules apply to a different local account (Codex sandbox SID …-1004), not the user (…-1001) |
 | TLS, authentication, `nikhil_db` access, synthetic insert/read/update/cleanup | not reachable — cannot be executed until TCP succeeds |
 
-**Root cause:** the current Wi-Fi network blocks outbound TCP port 27017. Not DNS, credentials, Atlas configuration
-or application code. The Atlas access list already allows the client.
+**Packet-level evidence (Npcap capture and TCP traceroute with scapy, non-admin, on network "RVCE", gateway
+172.17.15.254):**
 
-**Immediate actions:** connect through a network that permits 27017 (e.g. a different mobile hotspot/carrier) or a
+| Probe | SYN leaves the laptop | Reply |
+|---|---|---|
+| Atlas node (159.41.x.x) TCP 27017 | yes — 3 SYNs captured on the Wi-Fi interface | none (no SYN-ACK, RST or ICMP) |
+| portquiz.net TCP 27017 | yes — 3 SYNs | none |
+| portquiz.net TCP 443 (control) | yes | SYN-ACK, connected |
+
+TCP traceroute to the **same Atlas IP**: port 443 → `172.17.15.254` → `172.16.0.4` → `220.158.157.161` (upstream ISP)
+→ further hops; port 27017 → `172.17.15.254` → `172.16.0.4` → no response at any later hop.
+
+**Root cause:** TCP 27017 is dropped by the network immediately after the campus edge router `172.16.0.4`; packets
+never reach Atlas, so cluster health is not involved. Windows Firewall (block rules apply only to another local
+account), Windows Defender, routing (single default route via Wi-Fi), proxy (none) and adapter filters (only the
+Npcap capture driver) were ruled out because the SYNs are seen leaving the interface. The earlier "Parikshith"
+hotspot also blocked 27017 (earlier probes), most likely because the phone was itself on the campus Wi-Fi or its
+carrier filters the port; that path was not packet-traced. DNS, `.env`, credentials and application code are
+correct. Atlas status, Render connectivity and Atlas authentication could not be checked (no Atlas/Render API
+access from this machine; authentication needs TCP first). The Atlas access list currently allows 0.0.0.0/0
+(set by the user); narrow it once a stable network is in use.
+
+**Actions:** a phone hotspot on **mobile data** (phone Wi-Fi off), ask RVCE IT to allow outbound TCP 27017 to
+`*.mongodb.net`, or (if campus policy permits) a
 free VPN such as Cloudflare WARP, restart the server, and submit an uncertain URL: the result page then reports the
 evidence as stored in MongoDB instead of "cache only" (a PyMongo `admin.command('ping')` with the same URI should
 also return `ok`).
@@ -101,6 +125,14 @@ in the tenant-scoped cache and reported as `CACHE_ONLY`; MySQL classification st
 back-off and tenant-scoped identities are covered by the regression suite with a fake collection.
 
 ## 6. Tests
+
+Reproduce (from the project root; `tests_local/` and its `_verification_tools/` are git-ignored, local only):
+```
+python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test
+python manage.py test User.test_deployment          # exclude test_options_are_an_ssl_context_pyMySQL_accepts offline
+cd tests_local && set TL_PROJECT_ROOT=<project root> && set PYTHONPATH=_verification_tools
+python -m pytest -p tl_mysql_plugin -q <test files>   # creates/drops mbtest_* scratch databases
+```
 
 | Suite | Environment | Passed | Failed | Skipped | Blocked |
 |---|---|---|---|---|---|
@@ -134,12 +166,12 @@ history page, POST logout, admin login and dashboard listing tenant rows, normal
 `/health`; `/data` and `/adminhome` redirect to login), 19/19 homepage static assets served, Primary Analysis model
 trains on the 400-URL dataset (4 classes), all tenants readable; row counts identical before and after the check.
 
-**A real scan by the user (scan 112, user 5) on the migrated database:** Primary Analysis Defacement 65.3%
+**A real scan by the user (scan 112, user 5) on the migrated database, made through the AIML copy (`ee7e765`):** Primary Analysis Defacement 65.3%
 (< 0.75) → Secondary Deep Analysis → Unknown / `NEEDS_REVIEW`; features and 2 indicators persisted; forensic status
 `CACHE_ONLY` with no MongoDB reference recorded (correct while MongoDB is unreachable); history row linked to the scan.
 
-Gemini/OpenRouter and threat-intelligence providers were not called live in automated runs (mocked/disabled by
-design); their behaviour is covered by mocked tests.
+Gemini/OpenRouter, live threat-intelligence providers and Playwright screenshots were **not** exercised live in
+any automated run (mocked or disabled by design); only their mocked tests passed.
 
 ## 8. Bugs fixed in this stabilization
 
@@ -180,3 +212,6 @@ are additive and old code ignores the extra columns.
 Final commit hashes are recorded in the closing report of this task after the push is verified with
 `git ls-remote`. `main`, `branch1`, `branch2` and `fix/investigation-reliability` are updated by fast-forward only;
 `master`, `parik`, `nikhil`, the `backup/*` refs and the `phase1-complete` tag are preserved.
+
+## 12. Application on localhost and final synchronization
+(filled in after the push; see below)
