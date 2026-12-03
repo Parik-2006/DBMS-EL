@@ -453,3 +453,34 @@ class IncompleteInvestigationGuardTests(SimpleTestCase):
         result = self._run(evidence_bundle(), 'Benign')
         self.assertEqual(result['forensic_status'], 'CACHE_ONLY')
         self.assertIsNone(result['mongo_document_reference'])
+
+
+class NetworkAnalyzerOverlapTests(SimpleTestCase):
+    def test_reverse_dns_overlaps_head_and_tls_and_is_bounded(self):
+        """PTR lookup runs alongside HEAD + TLS: total ~= max(steps), not their sum."""
+        outbound.set_resolver(lambda host, port: ['93.184.216.34'])
+        self.addCleanup(outbound.set_resolver, None)
+
+        def slow_ptr(ip):
+            time.sleep(5)  # longer than REVERSE_DNS_TIMEOUT
+            return ('ptr.example', [], [ip])
+
+        def slow_tls(url, evidence):
+            time.sleep(0.8)
+
+        def slow_head(*a, **k):
+            time.sleep(0.8)
+            raise outbound.OutboundError('timeout', 'fixture')
+
+        with mock.patch('User.services.nikhil.network_analyzer.socket.gethostbyaddr', slow_ptr), \
+                mock.patch.object(NetworkAnalyzer, 'REVERSE_DNS_TIMEOUT', 2.0), \
+                mock.patch.object(outbound, 'safe_request', side_effect=slow_head), \
+                mock.patch.object(NetworkAnalyzer, '_inspect_ssl_certificate', side_effect=slow_tls):
+            started = time.perf_counter()
+            evidence = NetworkAnalyzer.analyze_network('http://www.example.com/')
+            elapsed = time.perf_counter() - started
+        self.assertEqual(evidence['status'], 'SUCCESS')
+        self.assertIsNone(evidence['ip_resolution']['reverse_dns'])
+        # Sequential would be 2.0 (PTR limit) + 0.8 + 0.8 = 3.6 s; overlapped ~2.0 s.
+        self.assertLess(elapsed, 2.6)
+        self.assertGreaterEqual(elapsed, 1.9)

@@ -91,12 +91,14 @@ class NetworkAnalyzer:
         evidence["dns"]["canonical_name"] = target.host
         evidence["network_findings"].append(f"Resolved IP: {target.addresses[0]}")
 
-        # Reverse DNS (query goes to the resolver, not to the target)
+        # Reverse DNS (query goes to the resolver, not to the target). Started now and
+        # collected after the HEAD request and TLS inspection, so the three independent
+        # lookups overlap instead of adding up on the critical path.
+        rdns_started = time.monotonic()
         try:
-            fut = _rdns_pool.submit(socket.gethostbyaddr, target.addresses[0])
-            evidence["ip_resolution"]["reverse_dns"] = fut.result(timeout=cls.REVERSE_DNS_TIMEOUT)[0]
+            rdns_future = _rdns_pool.submit(socket.gethostbyaddr, target.addresses[0])
         except Exception:
-            evidence["ip_resolution"]["reverse_dns"] = None
+            rdns_future = None
 
         # 2. HTTP metadata via pinned HEAD, redirects validated per hop
         try:
@@ -120,6 +122,14 @@ class NetworkAnalyzer:
 
         # 3. TLS certificate inspection on the pinned address
         cls._inspect_ssl_certificate(target.url, evidence)
+
+        evidence["ip_resolution"]["reverse_dns"] = None
+        if rdns_future is not None:
+            wait = max(0.0, cls.REVERSE_DNS_TIMEOUT - (time.monotonic() - rdns_started))
+            try:
+                evidence["ip_resolution"]["reverse_dns"] = rdns_future.result(timeout=wait)[0]
+            except Exception:
+                rdns_future.cancel()
 
         evidence["status"] = "SUCCESS"
         return evidence
