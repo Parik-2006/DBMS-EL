@@ -15,7 +15,11 @@ services:
     # Root Directory is intentionally blank so manage.py is found at the repo root.
     rootDir: ""
     buildCommand: "./build.sh"
-    # Worker timeout must exceed NIKHIL_MAX_SECONDS (deep-analysis budget, default 45 s).
+    # Worker timeout must exceed NIKHIL_MAX_SECONDS (deep-analysis budget, default 45 s)
+    # plus the duplicate-submission wait (budget + 30 s); 120 s covers both.
+    # One worker process (512 MB free tier) with 4 threads; idempotency claims and
+    # rate limits live in the shared DatabaseCache (CACHE_BACKEND=database), so
+    # they remain correct if --workers is raised.
     startCommand: "gunicorn MaliciousBot.wsgi:application --workers 1 --threads 4 --timeout 120"
     healthCheckPath: /health
     envVars:
@@ -90,6 +94,15 @@ services:
         value: "45"
       - key: VISUAL_ANALYSIS_ENABLED
         value: "true"
+      # One Chromium at a time per worker (free-tier memory); bounded collector pool.
+      - key: VISUAL_MAX_CONCURRENT
+        value: "1"
+      - key: SECONDARY_ANALYSIS_WORKERS
+        value: "8"
+      # Deployment gate (build.sh): leave unset/false. Set to "true" only for the
+      # deploy that should apply pending migrations, after backing up the databases.
+      - key: ALLOW_BUILD_MIGRATIONS
+        value: "false"
       # Only needed if an external fallback worker posts to /api/fallback/result/ (>= 32 chars).
       - key: FALLBACK_SERVICE_TOKEN
         sync: false
