@@ -162,6 +162,7 @@ class Scan(models.Model):
         ('PENDING', 'Pending'),
         ('STORED', 'Stored durably in MongoDB'),
         ('CACHE_ONLY', 'Only in volatile in-process cache (not durable)'),
+        ('NOT_CONFIGURED', 'MongoDB not configured; evidence not stored durably'),
         ('FAILED', 'Storage failed'),
         ('MISSING', 'Expected evidence not found during reconciliation'),
     ]

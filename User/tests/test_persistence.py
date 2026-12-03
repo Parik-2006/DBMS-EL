@@ -41,6 +41,19 @@ class FallbackTransactionTests(TenantTestCase):
             self.assertFalse(ScanFallbackResult.objects.using(other).exists())
             self.assertFalse(ScanFinalDecision.objects.using(other).exists())
 
+    def test_every_reported_forensic_status_is_persisted(self):
+        """Each status the evidence path can report is stored verbatim; none is silently
+        dropped (NOT_CONFIGURED used to leave the scan PENDING forever)."""
+        from User.services.nikhil import mongodb_repository as mr
+        reported = {mr.FORENSIC_STORED, mr.FORENSIC_CACHE_ONLY, mr.FORENSIC_NOT_CONFIGURED, 'FAILED'}
+        self.assertTrue(reported <= set(dict(Scan.FORENSIC_STATUS_CHOICES)))
+        for status in sorted(reported):
+            scan = self.make_scan('user_1', self.alice)
+            data = dict(self.fallback_result(scan), forensic_status=status)
+            result = FallbackIntegrationService.process_fallback_result(data, db_alias='user_1')
+            self.assertTrue(result['success'], result)
+            self.assertEqual(Scan.objects.using('user_1').get(id=scan.id).forensic_status, status)
+
     def test_transaction_uses_tenant_alias(self):
         scan = self.make_scan('user_1', self.alice)
         real_atomic = transaction.atomic
