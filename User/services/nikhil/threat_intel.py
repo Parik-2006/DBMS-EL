@@ -117,6 +117,7 @@ class ThreatIntelService:
             "summary": {
                 "known_malicious_ioc": False,
                 "known_malware_url": False,
+                "known_malicious_host": False,
                 "ip_abuse_score": 0,
                 "positive_hits": 0,
                 "negative_hits": 0,
@@ -143,12 +144,8 @@ class ThreatIntelService:
                 msg = f"Local SQL Correlation: Domain {host} has {count} previously detected malicious scans"
                 evidence["threat_findings"].append(msg)
                 evidence["evidence"].append(msg)
-                evidence["external_indicators"].append("HISTORICAL_MALICIOUS_DOMAIN")
-                evidence["indicators"].append(f"DOMAIN:{host}")
-
-            for ind in sql_data.get("historical_indicators", []):
-                evidence["external_indicators"].append(f"{ind.get('type')}:{ind.get('value')}")
-                evidence["indicators"].append(f"{ind.get('type', 'OTHER')}:{ind.get('value')}")
+            # SQL history remains in its own provenance field. Re-importing these
+            # rows as current indicators would make each investigation amplify history.
         except Exception as e:
             logger.warning(f"Local SQL correlation exception: {e}")
             evidence["sources"]["local_sql"]["status"] = "ERROR"
@@ -257,31 +254,80 @@ class ThreatIntelService:
         # -------------------------------------------------------------
         uh_status = "NOT_RUN"
         try:
-            # Query URL first
-            uh_result = self.urlhaus.lookup_url(url)
-            uh_status = uh_result.get("status", "ERROR")
+            # Keep the exact URL query and host aggregate separate. A host query
+            # can list different paths from the submitted URL, so it must never
+            # be represented as an exact URL match.
+            exact_url_result = dict(self.urlhaus.lookup_url(url))
+            uh_result = dict(exact_url_result)
+            host_query_result = None
+            uh_status = exact_url_result.get("status", "ERROR")
 
-            # If no match on URL, check host
             if uh_status == "NO_MATCH" and host:
-                uh_host_result = self.urlhaus.lookup_host(host)
-                if uh_host_result.get("status") == "SUCCESS":
-                    uh_result = uh_host_result
-                    uh_status = "SUCCESS"
-                elif uh_host_result.get("status") in ("RATE_LIMITED", "AUTH_ERROR", "UNAVAILABLE"):
-                    uh_status = uh_host_result.get("status")
+                host_query_result = dict(self.urlhaus.lookup_host(host))
+                if host_query_result.get("status") == "SUCCESS":
+                    matching_record = next((record for record in host_query_result.get("urls", [])
+                                            if URLhausProvider._url_identity(record.get("url"))
+                                            == URLhausProvider._url_identity(url)), None)
+                    if matching_record:
+                        uh_result = {
+                            **host_query_result,
+                            **matching_record,
+                            "status": "SUCCESS",
+                            "query_term": url,
+                            "query_scope": "url",
+                            "url_match_exact": True,
+                            "matched_url": matching_record.get("url"),
+                            "record": matching_record,
+                            "match_provenance": "exact URL found in host query records",
+                        }
+                        uh_status = "SUCCESS"
+                    else:
+                        uh_result = dict(host_query_result)
+                        uh_status = "SUCCESS"
+                elif host_query_result.get("status") in (
+                        "RATE_LIMITED", "AUTH_ERROR", "UNAVAILABLE", "TIMEOUT", "ERROR"):
+                    uh_result = dict(host_query_result)
+                    uh_status = host_query_result.get("status")
+                else:
+                    uh_result = dict(host_query_result)
+                    uh_status = host_query_result.get("status", "NO_MATCH")
 
+            uh_result["exact_url_query"] = exact_url_result
+            uh_result["host_query"] = host_query_result or {
+                "status": "NOT_RUN", "query_scope": "host", "query_term": host,
+                "hits": 0, "urls": [],
+            }
             evidence["sources"]["urlhaus"] = uh_result
 
-            if uh_status == "SUCCESS" and uh_result.get("hits", 0) > 0:
+            if (uh_status == "SUCCESS" and uh_result.get("hits", 0) > 0
+                    and uh_result.get("query_scope") == "url"
+                    and uh_result.get("url_match_exact") is True):
                 evidence["summary"]["known_malware_url"] = True
                 threat_desc = uh_result.get("threat") or "malware_download"
-                status_desc = uh_result.get("url_status") or "active"
+                status_desc = uh_result.get("url_status") or "unknown"
                 evidence["threat_findings"].append(
-                    f"URLhaus: Malware distribution infrastructure detected (threat: {threat_desc}, status: {status_desc})"
+                    f"URLhaus exact URL match: {uh_result.get('matched_url', url)} "
+                    f"(threat: {threat_desc}, URL status: {status_desc})"
                 )
-                evidence["evidence"].append(f"URLhaus malware hit: {threat_desc} ({status_desc})")
-                evidence["external_indicators"].append(f"URLHAUS_MALWARE:{host}")
-                evidence["indicators"].append(f"OTHER:URLhaus malware infrastructure ({threat_desc})")
+                evidence["evidence"].append(
+                    f"URLhaus exact URL match: {uh_result.get('matched_url', url)} "
+                    f"({threat_desc}, {status_desc})"
+                )
+                evidence["external_indicators"].append("URLHAUS_MALWARE_URL")
+            elif (uh_status == "SUCCESS" and uh_result.get("hits", 0) > 0
+                  and uh_result.get("query_scope") == "host"):
+                evidence["summary"]["known_malicious_host"] = True
+                record_summary = ", ".join(
+                    f"{record.get('url')} [{record.get('url_status') or 'unknown'}]"
+                    for record in uh_result.get("urls", [])[:3]
+                ) or f"{uh_result.get('url_count', 0)} URL record(s)"
+                finding = (
+                    f"URLhaus host association for {uh_result.get('reported_host', host)}; "
+                    f"the submitted URL did not exactly match. Listed URL(s): {record_summary}"
+                )
+                evidence["threat_findings"].append(finding)
+                evidence["evidence"].append(finding)
+                evidence["external_indicators"].append("URLHAUS_HOST_ASSOCIATED")
         except Exception as e:
             logger.error(f"URLhaus query exception: {e}")
             uh_status = "ERROR"
@@ -383,7 +429,18 @@ class ThreatIntelService:
         # Generate concise UI summary string
         if overall_status == "SUCCESS":
             if positive_hits > 0:
-                ui_summary = f"SUCCESS · {sources_available} sources checked · {positive_hits} malicious indicator(s) found"
+                findings = []
+                if evidence["summary"].get("known_malicious_ioc"):
+                    findings.append("ThreatFox IOC match")
+                if evidence["summary"].get("known_malware_url"):
+                    findings.append("URLhaus exact URL match")
+                if evidence["summary"].get("known_malicious_host"):
+                    findings.append("URLhaus host association only; submitted URL was not an exact match")
+                if evidence["summary"].get("ip_abuse_score", 0) >= 25:
+                    findings.append("AbuseIPDB IP reputation signal")
+                if not findings:
+                    findings.append(f"{positive_hits} positive record(s); scope is recorded per source")
+                ui_summary = f"SUCCESS · {sources_available} sources checked · {'; '.join(findings)}"
             else:
                 ui_summary = f"SUCCESS · {sources_available} sources checked · No malicious indicators found in checked sources"
         elif overall_status == "PARTIAL":

@@ -234,8 +234,14 @@ class FallbackIntegrationService:
     def persist_threat_indicators(scan, threat_indicators, db):
         if not isinstance(threat_indicators, list):
             raise ValueError('threat_indicators must be a list')
+        from User.services.nikhil.evidence_normalizer import canonical_indicator_identity
+
+        seen = set()
         for indicator_str in threat_indicators:
-            indicator_str = str(indicator_str)
+            indicator_str = canonical_indicator_identity(indicator_str)
+            if not indicator_str or indicator_str in seen:
+                continue
+            seen.add(indicator_str)
             if ':' in indicator_str:
                 indicator_type, indicator_value = indicator_str.split(':', 1)
             else:
@@ -503,7 +509,28 @@ class FallbackIntegrationService:
             hits = ti_sum.get('positive_hits', 0)
             sources_avail = ti_sum.get('sources_available', 0)
             match_found = bool(hits > 0 or ti_sum.get('known_malicious_ioc') or ti_sum.get('known_malware_url')) if ti_status != 'ERROR' else None
+            urlhaus = (ti.get('sources') or {}).get('urlhaus') or {}
+            urlhaus_exact = urlhaus.get('query_scope') == 'url' and urlhaus.get('url_match_exact') is True
+            urlhaus_context = urlhaus.get('query_scope') == 'host' and urlhaus.get('status') == 'SUCCESS'
+            urlhaus_detail = ''
+            if urlhaus_exact:
+                urlhaus_detail = (
+                    f"URLhaus exact URL match: {urlhaus.get('matched_url') or urlhaus.get('query_term')} "
+                    f"(URL status: {urlhaus.get('url_status') or 'unknown'})"
+                )
+            elif urlhaus_context:
+                listed = ', '.join(
+                    f"{row.get('url')} [{row.get('url_status') or 'unknown'}]"
+                    for row in (urlhaus.get('urls') or [])[:2]
+                ) or f"{urlhaus.get('url_count', 0)} associated URL record(s)"
+                exact_query_status = (urlhaus.get('exact_url_query') or {}).get('status', 'UNKNOWN')
+                urlhaus_detail = (
+                    f"URLhaus host association only; exact URL query {exact_query_status}; "
+                    f"listed URL(s): {listed}"
+                )
             ti_summary_str = ti_sum.get('threat_intel_ui_summary', '') or ("; ".join(ti.get('threat_findings', [])[:3])) or f"{hits} positive hits across {sources_avail} feeds"
+            if urlhaus_detail and urlhaus_detail not in ti_summary_str:
+                ti_summary_str = f"{ti_summary_str}; {urlhaus_detail}" if ti_summary_str else urlhaus_detail
             summaries_to_record.append({
                 'family': 'THREAT_INTELLIGENCE',
                 'source_component': 'ThreatIntelService',
@@ -512,7 +539,8 @@ class FallbackIntegrationService:
                 'match_found': match_found,
                 'source_count': sources_avail,
                 'evidence_count': hits,
-                'severity': 'CRITICAL' if hits > 0 else None,
+                'severity': ('CRITICAL' if ti_sum.get('known_malicious_ioc') or urlhaus_exact else
+                             'MEDIUM' if urlhaus_context else 'CRITICAL' if hits > 0 else None),
                 'summary': ti_summary_str[:500],
             })
         else:
@@ -535,34 +563,48 @@ class FallbackIntegrationService:
         # 5. PROMPT_INJECTION
         if evidence_data and 'prompt_injection' in evidence_data:
             pi = evidence_data.get('prompt_injection', {})
-            pi_detected = pi.get('prompt_injection_detected', False)
+            pi_detected = bool(pi.get('prompt_injection_detected', False))
             patterns = pi.get('matched_patterns', [])
-            pi_status = 'ERROR' if pi.get('error') else ('SUCCESS' if 'prompt_injection_detected' in pi else 'NOT_RUN')
-            pi_summary = pi.get('explanation', '') or (", ".join(patterns) if patterns else 'No prompt injection detected')
+            pi_status = pi.get('status')
+            if not pi_status:
+                webpage_status = (evidence_data.get('webpage') or {}).get('status')
+                if pi.get('error'):
+                    pi_status = 'ERROR'
+                elif 'prompt_injection_detected' not in pi:
+                    pi_status = 'NOT_CHECKED'
+                elif webpage_status == 'SUCCESS':
+                    pi_status = 'DETECTED' if pi_detected else 'NOT_DETECTED'
+                else:
+                    pi_status = 'UNAVAILABLE' if webpage_status else 'NOT_CHECKED'
+            pi_detected_value = pi_detected if pi_status in ('DETECTED', 'NOT_DETECTED') else None
+            pi_summary = (pi.get('explanation', '') or
+                          (", ".join(patterns) if patterns else 'Prompt-injection status: ' + pi_status))
             summaries_to_record.append({
                 'family': 'PROMPT_INJECTION',
                 'source_component': 'PromptInjectionDetector',
                 'status': pi_status[:30],
-                'detected': pi_detected,
+                'detected': pi_detected_value,
                 'match_found': None,
                 'source_count': None,
-                'evidence_count': len(patterns),
-                'severity': 'CRITICAL' if pi_detected else None,
+                'evidence_count': len(patterns) if pi_status in ('DETECTED', 'NOT_DETECTED') else 0,
+                'severity': 'CRITICAL' if pi_status == 'DETECTED' else None,
                 'summary': pi_summary[:500],
             })
         else:
-            pi_mod_status = module_statuses.get('prompt_injection', 'NOT_DETECTED')
+            pi_mod_status = module_statuses.get('prompt_injection', 'NOT_CHECKED')
             pi_detected = (pi_mod_status == 'DETECTED')
             summaries_to_record.append({
                 'family': 'PROMPT_INJECTION',
                 'source_component': 'PromptInjectionDetector',
-                'status': 'SUCCESS',
-                'detected': pi_detected,
+                'status': pi_mod_status[:30],
+                'detected': pi_detected if pi_mod_status in ('DETECTED', 'NOT_DETECTED') else None,
                 'match_found': None,
                 'source_count': None,
                 'evidence_count': 1 if pi_detected else 0,
                 'severity': 'CRITICAL' if pi_detected else None,
-                'summary': 'Prompt injection detected' if pi_detected else 'No prompt injection detected',
+                'summary': ('Prompt injection detected' if pi_detected else
+                            'No prompt injection detected' if pi_mod_status == 'NOT_DETECTED' else
+                            'Prompt-injection analysis: ' + pi_mod_status),
             })
 
         # 6. SQL_HISTORY
@@ -854,20 +896,25 @@ class FallbackIntegrationService:
             reason = f"Visual layout analysis finding: {indicator_value}"
             severity = "MEDIUM"
 
-        elif type_upper in ["PROMPT_INJECTION", "INJECTION"]:
+        elif type_upper in ["PROMPT_INJECTION", "INJECTION"] or (
+                type_upper == "SECURITY" and "PROMPT_INJECTION" in val_upper):
             source = "PromptInjectionDetector"
             reason = "Prompt injection adversarial pattern detected in webpage content"
             severity = "CRITICAL"
 
-        elif "THREATFOX" in type_upper or "THREAT_FOX" in type_upper:
+        elif "THREATFOX" in type_upper or "THREAT_FOX" in type_upper or "THREATFOX" in val_upper:
             source = "ThreatFox"
             reason = "Malicious IOC matched in ThreatFox threat database"
             severity = "CRITICAL"
-        elif "URLHAUS" in type_upper:
+        elif "URLHAUS_HOST_ASSOCIATED" in val_upper:
             source = "URLhaus"
-            reason = "Malware distribution URL matched in URLhaus feed"
+            reason = "URLhaus listed other URL(s) associated with the queried hostname; the submitted URL was not an exact match"
+            severity = "MEDIUM"
+        elif "URLHAUS" in type_upper or "URLHAUS" in val_upper:
+            source = "URLhaus"
+            reason = "Exact malware URL matched in URLhaus feed"
             severity = "CRITICAL"
-        elif "ABUSEIPDB" in type_upper:
+        elif "ABUSEIPDB" in type_upper or "ABUSEIPDB" in val_upper:
             source = "AbuseIPDB"
             reason = "High confidence malicious abuse activity reported by AbuseIPDB"
             severity = "HIGH"
@@ -876,7 +923,8 @@ class FallbackIntegrationService:
             reason = f"Threat intelligence match recorded: {indicator_value}"
             severity = "HIGH"
 
-        elif "SQL_HISTORY" in type_upper or "LOCAL_SQL" in type_upper or type_upper == "REPUTATION":
+        elif ("SQL_HISTORY" in type_upper or "LOCAL_SQL" in type_upper
+              or type_upper in ["REPUTATION", "CORRELATION"]):
             source = "HistoricalIntelligenceService"
             reason = f"Historical correlation finding: {indicator_value}"
             severity = "HIGH" if "MALICIOUS" in val_upper else "MEDIUM"

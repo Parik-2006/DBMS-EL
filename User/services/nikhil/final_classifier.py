@@ -4,14 +4,14 @@ Evidence Corroboration and Final Classification Engine.
 IMPORTANT RULES:
 1. Does NOT simply return the initial Random Forest class.
 2. Preserves initial_prediction and initial_confidence.
-3. Combines evidence from multiple independent evidence families:
+3. Combines current findings from multiple independent evidence families:
    - URL / Legitimacy Features
    - Webpage / HTML / DOM
    - Network / DNS / SSL
    - Visual / Screenshot
-   - Threat Intelligence / SQL Correlation
+   - Threat Intelligence
    - Prompt Injection
-   - AI Analysis (optional, evidence only)
+   Historical SQL and AI analysis remain context only; neither is an independent family.
 4. Evaluates engineering evidence scores for: Benign, Phishing, Malware, Defacement.
 5. Requires corroboration across MULTIPLE independent families for high confidence.
 6. If evidence is insufficient or conflicting -> returns 'Unknown' (Needs Review).
@@ -19,6 +19,8 @@ IMPORTANT RULES:
 8. Trusted domain is SUPPORTING evidence, NEVER automatic Benign.
 """
 import logging
+
+from User.services.nikhil.evidence_normalizer import canonical_indicator_identity
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +305,7 @@ class FinalClassifier:
             breakdown["visual"].append(f"Visual module: {vis_status} ({visual.get('error') or 'Unavailable'})")
 
         # -------------------------------------------------------------------
-        # Family 4: Threat Intelligence (ThreatFox, URLhaus, AbuseIPDB, SQL)
+        # Family 4: Current Threat Intelligence (ThreatFox, URLhaus, AbuseIPDB)
         # -------------------------------------------------------------------
         ti_status = threat_intel.get("status")
         ti_sources = threat_intel.get("sources", {})
@@ -311,16 +313,12 @@ class FinalClassifier:
         local_correl = threat_intel.get("local_correlation", {}) or ti_sources.get("local_sql", {})
         known_malicious = local_correl.get("known_malicious_in_domain", 0)
 
-        # 4a. Local SQL correlation
+        # Historical SQL context is not independent evidence about this scan.
         if known_malicious > 0:
-            scores["Phishing"] += 2.0
-            scores["Malware"] += 2.0
-            family_contributions["Phishing"].add("SQL_CORRELATION")
-            family_contributions["Malware"].add("SQL_CORRELATION")
             breakdown["threat_intelligence"].append(
-                f"SQL Correlation: Domain linked to {known_malicious} previously detected malicious scans (+2.0)"
+                f"Historical SQL context: domain linked to {known_malicious} previously detected malicious scans "
+                "(not scored as current evidence)"
             )
-            threat_indicators.append("CORRELATION:HISTORICAL_MALICIOUS_DOMAIN")
 
         # 4b. ThreatFox Community API Evidence
         tf_data = ti_sources.get("threatfox", {})
@@ -345,13 +343,30 @@ class FinalClassifier:
         # 4c. URLhaus Community API Evidence
         uh_data = ti_sources.get("urlhaus", {})
         if uh_data.get("status") == "SUCCESS" and uh_data.get("hits", 0) > 0:
-            scores["Malware"] += 3.5
-            family_contributions["Malware"].add("THREAT_INTEL")
-            threat_name = uh_data.get("threat") or "malware_download"
-            breakdown["threat_intelligence"].append(
-                f"URLhaus: Active malware distribution infrastructure detected ({threat_name}) (+3.5 Malware)"
-            )
-            threat_indicators.append("THREAT_INTEL:URLHAUS_MALWARE_URL")
+            if uh_data.get("query_scope") == "url" and uh_data.get("url_match_exact") is True:
+                scores["Malware"] += 3.5
+                family_contributions["Malware"].add("THREAT_INTEL")
+                threat_name = uh_data.get("threat") or "malware_download"
+                url_status = uh_data.get("url_status") or "unknown"
+                breakdown["threat_intelligence"].append(
+                    f"URLhaus: Exact URL record ({threat_name}, URL status: {url_status}) (+3.5 Malware)"
+                )
+                threat_indicators.append("THREAT_INTEL:URLHAUS_MALWARE_URL")
+            elif uh_data.get("query_scope") == "host":
+                # Host aggregates can contain unrelated paths and old/offline
+                # URLs. Retain that evidence as context without equating it to
+                # a match on the submitted URL.
+                scores["Malware"] += 1.0
+                family_contributions["Malware"].add("THREAT_INTEL")
+                breakdown["threat_intelligence"].append(
+                    f"URLhaus: Host association only ({uh_data.get('url_count', uh_data.get('hits', 0))} "
+                    "URL record(s); submitted URL was not an exact match) (+1.0 Malware)"
+                )
+                threat_indicators.append("THREAT_INTEL:URLHAUS_HOST_ASSOCIATED")
+            else:
+                breakdown["threat_intelligence"].append(
+                    "URLhaus returned a positive response without URL or host match scope; not scored"
+                )
 
         # 4d. AbuseIPDB IP Reputation Evidence
         aip_data = ti_sources.get("abuseipdb", {})
@@ -398,6 +413,7 @@ class FinalClassifier:
         # -------------------------------------------------------------------
         # Family 5: Prompt-Injection Detection
         # -------------------------------------------------------------------
+        prompt_status = prompt_inj.get("status", "NOT_CHECKED")
         if prompt_inj.get("prompt_injection_detected"):
             scores["Phishing"] += 1.5
             scores["Malware"] += 1.5
@@ -407,52 +423,22 @@ class FinalClassifier:
                 f"Adversarial prompt injection detected: {prompt_inj.get('explanation')} (+1.5 Phishing/Malware)"
             )
             threat_indicators.append("SECURITY:PROMPT_INJECTION_DETECTED")
-        else:
+        elif prompt_status == "NOT_DETECTED":
             breakdown["prompt_injection"].append("No prompt injection detected")
+        else:
+            breakdown["prompt_injection"].append(f"Prompt-injection analysis: {prompt_status}")
 
         # -------------------------------------------------------------------
-        # Family 6: AI Analysis (Optional Supporting Evidence)
+        # AI Analysis (Supporting Interpretation Only)
         # -------------------------------------------------------------------
         ai_status = ai_analysis.get("status", "NOT_RUN")
         ai_assessment = ai_analysis.get("assessment")
 
         if ai_status == "SUCCESS" and ai_assessment:
-            ai_confidence = ai_analysis.get("confidence", 0.0)
-            # AI contributes as SUPPORTING evidence — reduced weight
-            ai_weight = min(1.5, ai_confidence * 2.0)  # Max 1.5 from AI
-
-            if ai_assessment == "LIKELY_BENIGN":
-                scores["Benign"] += ai_weight
-                family_contributions["Benign"].add("AI")
-                breakdown["ai"].append(
-                    f"AI ({ai_analysis.get('provider', 'unknown')}): LIKELY_BENIGN "
-                    f"(confidence: {ai_confidence:.2f}, weight: +{ai_weight:.1f} Benign)"
-                )
-            elif ai_assessment == "LIKELY_PHISHING":
-                scores["Phishing"] += ai_weight
-                family_contributions["Phishing"].add("AI")
-                breakdown["ai"].append(
-                    f"AI ({ai_analysis.get('provider', 'unknown')}): LIKELY_PHISHING "
-                    f"(confidence: {ai_confidence:.2f}, weight: +{ai_weight:.1f} Phishing)"
-                )
-            elif ai_assessment == "LIKELY_MALWARE":
-                scores["Malware"] += ai_weight
-                family_contributions["Malware"].add("AI")
-                breakdown["ai"].append(
-                    f"AI ({ai_analysis.get('provider', 'unknown')}): LIKELY_MALWARE "
-                    f"(confidence: {ai_confidence:.2f}, weight: +{ai_weight:.1f} Malware)"
-                )
-            elif ai_assessment == "LIKELY_DEFACEMENT":
-                scores["Defacement"] += ai_weight
-                family_contributions["Defacement"].add("AI")
-                breakdown["ai"].append(
-                    f"AI ({ai_analysis.get('provider', 'unknown')}): LIKELY_DEFACEMENT "
-                    f"(confidence: {ai_confidence:.2f}, weight: +{ai_weight:.1f} Defacement)"
-                )
-            elif ai_assessment in ("CONFLICTING", "INCONCLUSIVE"):
-                breakdown["ai"].append(
-                    f"AI ({ai_analysis.get('provider', 'unknown')}): {ai_assessment} — no scoring contribution"
-                )
+            breakdown["ai"].append(
+                f"AI ({ai_analysis.get('provider', 'unknown')}): {ai_assessment} "
+                "(supporting interpretation only; not independently scored)"
+            )
 
             # Log AI evidence for transparency
             for se in ai_analysis.get("supporting_evidence", [])[:3]:
@@ -494,9 +480,17 @@ class FinalClassifier:
             and top_class != second_class
         )
 
-        # Coverage: how many evidence families produced results
-        evidence_coverage = sum(1 for k in ["webpage", "network", "visual", "threat_intelligence", "prompt_injection", "ai_analysis"]
-                                if evidence.get(k, {}).get("status") in ("SUCCESS", "CONFIGURED", "NOT_RUN"))
+        # Coverage: how many current evidence families produced results.
+        coverage_statuses = {
+            "webpage": {"SUCCESS"},
+            "network": {"SUCCESS"},
+            "visual": {"SUCCESS"},
+            "threat_intelligence": {"SUCCESS", "PARTIAL"},
+            "prompt_injection": {"DETECTED", "NOT_DETECTED"},
+        }
+        evidence_coverage = sum(
+            1 for name, valid_statuses in coverage_statuses.items()
+            if (evidence.get(name) or {}).get("status") in valid_statuses)
 
         # Decision Thresholds
         if has_conflict:
@@ -532,21 +526,20 @@ class FinalClassifier:
                     f"Unknown / Needs Review: Insufficient corroboration for {top_class} "
                     f"(only {independent_count} family, score {top_score:.1f})."
                 )
+        elif top_class == "Benign" and top_score >= 4.5 and independent_count >= 3:
+            final_class = "Benign"
+            risk_level = "LOW"
+            risk_score = 0.05
+            summary = (
+                f"Evidence strongly supports Benign: Corroborated across {independent_count} independent families "
+                f"({', '.join(top_families)})."
+            )
         elif top_class == "Benign" and top_score >= 3.0 and independent_count >= 2:
             final_class = "Benign"
             risk_level = "LOW"
             risk_score = max(0.05, 0.25 - (top_score * 0.03))
             summary = (
                 f"Evidence supports Benign: Corroborated across {independent_count} independent families "
-                f"({', '.join(top_families)})."
-            )
-        elif top_class == "Benign" and top_score >= 4.5 and independent_count >= 3:
-            # Strong benign with 3+ families
-            final_class = "Benign"
-            risk_level = "LOW"
-            risk_score = 0.05
-            summary = (
-                f"Evidence strongly supports Benign: Corroborated across {independent_count} independent families "
                 f"({', '.join(top_families)})."
             )
         else:
@@ -576,7 +569,9 @@ class FinalClassifier:
                 "supporting_families": top_families,
                 "conflicting_families": list(family_contributions.get(second_class, set())) if has_conflict else []
             },
-            "threat_indicators": list(set(threat_indicators))
+            "threat_indicators": list(dict.fromkeys(
+                identity for identity in
+                (canonical_indicator_identity(item) for item in threat_indicators) if identity))
         }
 
     classify_with_corroboration = classify

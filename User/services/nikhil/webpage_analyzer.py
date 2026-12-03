@@ -96,9 +96,19 @@ class WebpageAnalyzer:
                 evidence["error"] = f"Destination blocked by outbound security policy: {blocked.reason}"
             return evidence
         except outbound.OutboundError as err:
-            if err.reason == 'timeout' or err.reason == 'dns_timeout':
+            if err.reason in ('timeout', 'dns_timeout'):
                 evidence["status"] = "TIMEOUT"
-                evidence["error"] = "Connection/Read Timeout during webpage fetch"
+                timeout_causes = {
+                    'dns_timeout': 'DNS resolution deadline exceeded',
+                    'connect_timeout': 'connection establishment deadline exceeded',
+                    'read_timeout': 'response read deadline exceeded',
+                    'socket_timeout': 'socket operation timed out',
+                    'overall request deadline exceeded': 'overall request deadline exceeded',
+                }
+                cause = ('DNS resolution deadline exceeded' if err.reason == 'dns_timeout' else
+                         timeout_causes.get(err.detail, 'network request timed out'))
+                evidence["timeout_cause"] = cause
+                evidence["error"] = f"Webpage fetch timed out: {cause}"
             elif err.reason == 'tls_error':
                 evidence["status"] = "SSL_ERROR"
                 evidence["error"] = "SSL Certificate Error during webpage fetch"

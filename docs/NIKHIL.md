@@ -6,7 +6,7 @@ The Secondary Deep Analysis Fallback Subsystem activates when the Primary Analys
 
 ### Core Tenets:
 1. **Deterministic Workflow**: No LLM orchestrates or decides the execution flow. The pipeline is pure deterministic Python code.
-2. **Multi-Family Corroboration**: No single indicator is trusted blindly. High confidence requires corroboration across multiple independent families (Lexical, DOM, Network, Visual, Threat Intel, SQL History).
+2. **Multi-Family Corroboration**: No single indicator is trusted blindly. High confidence requires corroboration across current evidence families (Lexical, DOM, Network, Visual, Threat Intel). Historical SQL records and AI interpretations are context only, not independent evidence.
 3. **AI as Advisor Only**: Large Language Models (Gemini Free primary / OpenRouter Free backup) act strictly as forensic interpreters of normalized evidence. The AI **never** directly writes the final verdict.
 4. **Strict Free-Only Policy**: No paid APIs are accessed (`FREE_ONLY=true`, `ALLOW_PAID_PROVIDERS=false`). Only open, community-driven threat feeds are integrated.
 5. **Human-in-the-Loop Safeguard**: If evidence remains conflicting or inconclusive, the system safely defaults to `Unknown` (Needs Review) and registers the case for analyst validation in `pari_analyst_review`.
@@ -20,7 +20,7 @@ Before collectors run, `HistoricalIntelligenceService` queries MySQL relational 
 - **Domain Memory**: Scan frequency, distinct URLs on domain, mixed history status (`has_mixed_outcomes`).
 - **Threat Indicator Catalog**: Recurring indicators on record across prior scans.
 - **Strict Current-Scan Exclusion**: Active `scan_id` is excluded to prevent circular confirmation bias.
-- **Semantic Rule**: Historical evidence NEVER directly produces a malicious verdict. Mixed history is surfaced as `mixed historical evidence`, leaving the final determination to current corroboration.
+- **Semantic Rule**: Historical evidence NEVER directly produces a malicious verdict, risk-score increase, or independent corroboration family. Historical indicators remain in their SQL provenance field and are not re-imported as current findings; mixed history is surfaced as context for review.
 
 ---
 
@@ -72,12 +72,14 @@ The `FinalClassifier` corroborates multi-source evidence using an engineering sc
 | **URL Lexical** | Low entropy, standard length, recognized TLD | High digit ratio, brand spoofing, hex IP, URL shortener |
 | **Webpage DOM** | Standard navigation, valid relative links | External credential action, hidden iframes, password input on unauthenticated page |
 | **Network / SSL** | Established certificate (> 90 days), valid CA | Self-signed certificate, expiring < 14 days, dynamic DNS host |
-| **Threat Intel** | Zero community reports, trusted domain verified | ThreatFox positive match, URLhaus active malware, AbuseIPDB $> 50\%$ |
-| **SQL History** | Clean historical record across multiple prior scans | Repeated threat indicators, historical malicious domain associations |
-| **AI Advisory** | Assessment confirms standard benign site | Assessment identifies phishing indicators or deceptive intent |
+| **Threat Intel** | Zero community reports, trusted domain verified | Exact URLhaus URL match, ThreatFox IOC match, AbuseIPDB $> 50\%$; host-only URLhaus records are weak context |
+| **SQL History** | No scoring contribution | Historical associations are shown as context only; they do not increase current risk or corroboration |
+| **AI Advisory** | No scoring contribution | Assessment and reasoning are persisted and displayed as supporting interpretation, not an independent evidence family |
+
+AI re-interprets collected evidence and is not an independent observation. It does not add risk points or corroboration families. Repeated indicator wrappers are canonicalized before persistence so one finding cannot count multiple times.
 
 ### Decision Flow:
-1. **Threat-intel matches**: ThreatFox (+3.0) and URLhaus (+3.5) matches add weighted Malware/Phishing evidence; a single match can still end as `Unknown` when it conflicts with other evidence (no automatic verdict).
+1. **Threat-intel matches**: ThreatFox (+3.0) and an exact URLhaus URL match (+3.5) add weighted threat evidence. A URLhaus host association without an exact URL match is weak context (+1.0) and cannot establish a verdict on its own.
 2. **Corroborated Threat**: If two or more independent families show strong positive signals $\rightarrow$ classify as `Phishing` / `Malware` / `Defacement`.
 3. **Corroborated Benign**: If trusted domain is verified and all collectors report clean status $\rightarrow$ classify as `Benign` (`LOW` risk).
 4. **Conflict / Ambiguity**: If signals contradict or evidence is insufficient $\rightarrow$ classify as `Unknown` (`MEDIUM` risk, status `NEEDS_REVIEW`).
@@ -99,6 +101,7 @@ The `FinalClassifier` corroborates multi-source evidence using an engineering sc
   10 s) within the overall budget `NIKHIL_MAX_SECONDS` (45 s); timings are stored with the evidence.
 * Collector statuses `TIMEOUT`, `FAILED`, `ERROR`, `BLOCKED` and `SKIPPED_PRIVATE_TARGET` mark the investigation
   incomplete; an incomplete investigation never returns Benign.
+* Prompt-injection results distinguish `DETECTED`, `NOT_DETECTED`, `NOT_CHECKED`, and `UNAVAILABLE`; an unavailable page is never represented as a clean prompt-injection check.
 * ThreatFox, URLhaus, AbuseIPDB, Gemini and OpenRouter receive a target only when it is verifiably public: validated
   by the network collector, or, if network evidence is missing, a non-IP hostname with a public suffix. Private,
   loopback and internal names are checked against local SQL history and the trusted list only.

@@ -75,6 +75,34 @@ class GeminiKeyTransportTests(SimpleTestCase):
                 result = provider.analyze({'x': 1})
         self.assertNotIn('AIzaSyTESTKEY', json.dumps(result))
 
+    def test_empty_provider_content_is_an_invalid_response(self):
+        from User.services.nikhil.gemini_provider import GeminiProvider
+        from User.services.nikhil.openrouter_provider import OpenRouterProvider
+
+        with mock.patch.dict(os.environ, {
+            'GEMINI_API_KEY': 'AIzaSyTESTKEY00000000000000000000000',
+            'GEMINI_ENABLED': 'true',
+            'OPENROUTER_API_KEY': 'test-openrouter-key',
+            'OPENROUTER_ENABLED': 'true',
+            'OPENROUTER_MODEL': 'recursive/flint-v1.1:free',
+        }):
+            gemini = GeminiProvider()
+            openrouter = OpenRouterProvider()
+
+        gemini_response = mock.MagicMock(status_code=200)
+        gemini_response.json.return_value = {
+            'candidates': [{'content': {'parts': [{'text': None}]}}]}
+        router_response = mock.MagicMock(status_code=200)
+        router_response.json.return_value = {
+            'choices': [{'message': {'content': None}}]}
+
+        with mock.patch('requests.post', side_effect=[gemini_response, router_response]):
+            gemini_result = gemini.analyze({'fixture': True})
+            router_result = openrouter.analyze({'fixture': True})
+
+        self.assertEqual(gemini_result['status'], 'INVALID_RESPONSE')
+        self.assertEqual(router_result['status'], 'INVALID_RESPONSE')
+
 
 class SettingsHardeningTests(SimpleTestCase):
     def _settings_import(self, env):
@@ -250,6 +278,21 @@ class PariRegressionTests(SimpleTestCase):
         self.assertEqual((result['final_classification'], result['risk_score']), ('Phishing', 0.88))
         base['webpage']['indicators'] = []
         self.assertEqual(FinalClassifier.classify('Phishing', 0.6, base)['final_classification'], 'Benign')
+
+    def test_strong_benign_risk_score_branch_is_reachable(self):
+        from User.services.nikhil.final_classifier import FinalClassifier
+
+        result = FinalClassifier.classify('Unknown', 0.4, {
+            'webpage': {'status': 'SUCCESS', 'indicators': [], 'page_structure': {'num_tags': 20}},
+            'network': {'status': 'SUCCESS', 'ssl': {'verified': True},
+                        'ip_resolution': {'primary_ip': '93.184.216.34'}, 'http_metadata': {}},
+            'threat_intelligence': {
+                'status': 'SUCCESS', 'trusted_domain': {'is_known': True, 'verified': True},
+                'url_features': {'url_length': 40},
+            },
+        })
+        self.assertEqual(result['final_classification'], 'Benign')
+        self.assertEqual(result['risk_score'], 0.05)
 
     def test_unverifiable_tls_is_not_scored_as_invalid(self):
         from User.services.nikhil.final_classifier import FinalClassifier

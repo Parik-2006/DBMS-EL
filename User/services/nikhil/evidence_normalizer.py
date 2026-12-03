@@ -6,7 +6,49 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-VALID_STATUSES = {"SUCCESS", "UNAVAILABLE", "TIMEOUT", "ERROR", "NOT_RUN", "SKIPPED", "FAILED", "PENDING"}
+VALID_STATUSES = {
+    "SUCCESS", "UNAVAILABLE", "TIMEOUT", "ERROR", "NOT_RUN", "SKIPPED", "FAILED", "PENDING",
+    "BLOCKED", "PARTIAL", "RATE_LIMITED", "CONFIGURED", "NO_MATCH", "AUTH_ERROR",
+    "SKIPPED_PRIVATE_TARGET", "SKIPPED_PRIVATE_IP", "NOT_DETECTED", "DETECTED", "NOT_CHECKED",
+    "REDIRECT_ERROR", "SSL_ERROR",
+}
+
+_INDICATOR_FAMILIES = frozenset({
+    "NETWORK", "WEBPAGE", "TEXT", "CORRELATION", "SECURITY", "URL", "DOMAIN", "IP_ADDRESS",
+    "THREATFOX", "THREATFOX_IOC", "URLHAUS", "ABUSEIPDB", "REPUTATION", "SSL", "IP", "DNS",
+    "PROMPT_INJECTION", "TRUSTED_DOMAIN", "SQL_HISTORY", "LOCAL_SQL", "AI",
+})
+
+
+def canonical_indicator_identity(indicator):
+    """Remove repeated threat-intelligence wrappers without changing evidence provenance."""
+    parts = [part.strip() for part in str(indicator).split(":")]
+    if not parts or not parts[0]:
+        return ""
+
+    while len(parts) > 1 and parts[0].upper() == "THREAT_INTEL" \
+            and parts[1].upper() == "THREAT_INTEL":
+        parts.pop(0)
+
+    if len(parts) > 1:
+        family = parts[0].upper()
+        value = parts[1].upper()
+        if (family == "OTHER" and value.startswith("URLHAUS MALWARE INFRASTRUCTURE")) or (
+                family == "THREAT_INTEL" and value.startswith("URLHAUS_MALWARE")):
+            return "THREAT_INTEL:URLHAUS_MALWARE_URL"
+
+    while len(parts) > 1 and parts[0].upper() == "THREAT_INTEL":
+        if parts[1].upper() == "THREAT_INTEL" or parts[1].upper() in _INDICATOR_FAMILIES:
+            parts.pop(0)
+        else:
+            break
+
+    parts[0] = parts[0].upper()
+    if parts[0] == "DOMAIN" and len(parts) > 1:
+        parts[1] = parts[1].lower().rstrip(".")
+    elif parts[0] == "IP_ADDRESS" and len(parts) > 1:
+        parts[1] = parts[1].lower()
+    return ":".join(parts)
 
 
 class EvidenceNormalizer:
@@ -87,6 +129,7 @@ class EvidenceNormalizer:
         elif collector_name == "threat_intelligence":
             sources = raw_evidence.get("sources", {})
             summary = raw_evidence.get("summary", {})
+            urlhaus = sources.get("urlhaus", {}) or {}
             metadata = {
                 "provider": raw_evidence.get("provider"),
                 "reputation": raw_evidence.get("reputation", "UNKNOWN"),
@@ -94,8 +137,17 @@ class EvidenceNormalizer:
                 "summary": summary,
                 "threatfox_status": sources.get("threatfox", {}).get("status", "NOT_RUN"),
                 "threatfox_hits": sources.get("threatfox", {}).get("hits", 0),
-                "urlhaus_status": sources.get("urlhaus", {}).get("status", "NOT_RUN"),
-                "urlhaus_hits": sources.get("urlhaus", {}).get("hits", 0),
+                "urlhaus_status": urlhaus.get("status", "NOT_RUN"),
+                "urlhaus_hits": urlhaus.get("hits", 0),
+                "urlhaus_query_scope": urlhaus.get("query_scope"),
+                "urlhaus_url_match_exact": urlhaus.get("url_match_exact", False),
+                "urlhaus_query_term": urlhaus.get("query_term"),
+                "urlhaus_matched_url": urlhaus.get("matched_url"),
+                "urlhaus_url_status": urlhaus.get("url_status"),
+                "urlhaus_url_count": urlhaus.get("url_count", 0),
+                "urlhaus_urls": urlhaus.get("urls", [])[:10],
+                "urlhaus_exact_query_status": (urlhaus.get("exact_url_query") or {}).get("status"),
+                "urlhaus_host_query_status": (urlhaus.get("host_query") or {}).get("status"),
                 "abuseipdb_status": sources.get("abuseipdb", {}).get("status", "NOT_RUN"),
                 "abuseipdb_score": sources.get("abuseipdb", {}).get("abuse_confidence_score", 0),
                 "abuseipdb_reports": sources.get("abuseipdb", {}).get("total_reports", 0),
@@ -105,10 +157,12 @@ class EvidenceNormalizer:
             }
         elif collector_name == "prompt_injection":
             metadata = {
+                "status": raw_evidence.get("status", "NOT_CHECKED"),
                 "detected": raw_evidence.get("prompt_injection_detected", False),
                 "severity": "HIGH" if raw_evidence.get("prompt_injection_detected") else "NONE",
                 "categories": raw_evidence.get("matched_patterns", []),
                 "confidence": raw_evidence.get("confidence", 0.0),
+                "explanation": raw_evidence.get("explanation", ""),
             }
         elif collector_name == "ai":
             metadata = {
@@ -212,6 +266,17 @@ class EvidenceNormalizer:
                 "urlhaus": {
                     "status": threat_norm.get("metadata", {}).get("urlhaus_status", "NOT_RUN"),
                     "hits": threat_norm.get("metadata", {}).get("urlhaus_hits", 0),
+                    "query_scope": threat_norm.get("metadata", {}).get("urlhaus_query_scope"),
+                    "url_match_exact": threat_norm.get("metadata", {}).get("urlhaus_url_match_exact", False),
+                    "query_term": threat_norm.get("metadata", {}).get("urlhaus_query_term"),
+                    "matched_url": threat_norm.get("metadata", {}).get("urlhaus_matched_url"),
+                    "url_status": threat_norm.get("metadata", {}).get("urlhaus_url_status"),
+                    "url_count": threat_norm.get("metadata", {}).get("urlhaus_url_count", 0),
+                    "urls": threat_norm.get("metadata", {}).get("urlhaus_urls", []),
+                    "exact_url_query_status": threat_norm.get("metadata", {}).get(
+                        "urlhaus_exact_query_status"),
+                    "host_query_status": threat_norm.get("metadata", {}).get(
+                        "urlhaus_host_query_status"),
                 },
                 "abuseipdb": {
                     "status": threat_norm.get("metadata", {}).get("abuseipdb_status", "NOT_RUN"),
@@ -225,9 +290,11 @@ class EvidenceNormalizer:
                 "known_indicators": threat_norm.get("indicators", [])[:5],
             },
             "prompt_injection": {
+                "status": prompt_norm.get("status", "NOT_CHECKED"),
                 "detected": prompt_norm.get("metadata", {}).get("detected", False),
                 "severity": prompt_norm.get("metadata", {}).get("severity", "NONE"),
                 "categories": prompt_norm.get("metadata", {}).get("categories", [])[:5],
+                "explanation": prompt_norm.get("metadata", {}).get("explanation", "")[:300],
             },
             "visual": {
                 "status": visual_norm.get("status", "NOT_RUN"),

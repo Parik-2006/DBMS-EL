@@ -107,6 +107,78 @@ class FallbackTransactionTests(TenantTestCase):
         self.assertEqual(ScanIndicator.objects.using('user_1').filter(scan_id=scan.id).count(), 1)
         self.assertEqual(ThreatIndicator.objects.using('user_1').count(), 1)
 
+    def test_nested_threat_intel_indicators_are_canonicalized_with_provenance(self):
+        scan = self.make_scan('user_1', self.alice)
+        FallbackIntegrationService.process_fallback_result(
+            self.fallback_result(scan, indicators=[
+                'NETWORK:SSL_VERIFICATION_FAILED',
+                'THREAT_INTEL:NETWORK:SSL_VERIFICATION_FAILED',
+                'THREAT_INTEL:THREAT_INTEL:NETWORK:SSL_VERIFICATION_FAILED',
+                'THREAT_INTEL:URLHAUS_MALWARE_URL',
+                'THREAT_INTEL:URLHAUS_MALWARE:example.com',
+                'OTHER:URLhaus malware infrastructure (malware_download)',
+            ]),
+            db_alias='user_1')
+
+        links = ScanIndicator.objects.using('user_1').filter(scan_id=scan.id)
+        self.assertEqual(links.count(), 2)
+        network_link = links.get(indicator__indicator_type='NETWORK')
+        self.assertEqual(network_link.indicator.indicator_value, 'SSL_VERIFICATION_FAILED')
+        self.assertEqual(network_link.source_component, 'NetworkAnalyzer')
+        urlhaus_link = links.get(indicator__indicator_type='THREAT_INTEL')
+        self.assertEqual(urlhaus_link.indicator.indicator_value, 'URLHAUS_MALWARE_URL')
+        self.assertEqual(urlhaus_link.source_component, 'URLhaus')
+
+    def test_urlhaus_scope_and_status_are_preserved_in_mysql_evidence_summary(self):
+        host_scan = self.make_scan('user_1', self.alice, url='https://example.test/')
+        host_data = self.fallback_result(host_scan)
+        host_data['evidence_data']['threat_intelligence'] = {
+            'status': 'SUCCESS',
+            'summary': {
+                'positive_hits': 1, 'sources_available': 3,
+                'known_malicious_ioc': False, 'known_malware_url': False,
+                'known_malicious_host': True,
+                'threat_intel_ui_summary': 'SUCCESS · 3 sources checked · Host-associated record',
+            },
+            'sources': {'urlhaus': {
+                'status': 'SUCCESS', 'hits': 1, 'query_scope': 'host', 'url_match_exact': False,
+                'query_term': 'example.test', 'url_count': 1,
+                'exact_url_query': {'status': 'NO_MATCH'},
+                'urls': [{'url': 'http://example.test/other.exe', 'url_status': 'offline'}],
+            }},
+        }
+        host_result = FallbackIntegrationService.process_fallback_result(host_data, db_alias='user_1')
+        self.assertTrue(host_result['success'], host_result)
+        host_summary = ScanEvidenceSummary.objects.using('user_1').get(
+            scan_id=host_scan.id, evidence_family='THREAT_INTELLIGENCE')
+        self.assertEqual(host_summary.severity, 'MEDIUM')
+        self.assertIn('host association only', host_summary.summary)
+        self.assertIn('exact URL query NO_MATCH', host_summary.summary)
+        self.assertIn('other.exe [offline]', host_summary.summary)
+
+        exact_scan = self.make_scan('user_1', self.alice, url='https://bad.example.test/drop.exe')
+        exact_data = self.fallback_result(exact_scan)
+        exact_data['evidence_data']['threat_intelligence'] = {
+            'status': 'SUCCESS',
+            'summary': {
+                'positive_hits': 1, 'sources_available': 3,
+                'known_malicious_ioc': False, 'known_malware_url': True,
+                'threat_intel_ui_summary': 'SUCCESS · 3 sources checked · Exact URL match',
+            },
+            'sources': {'urlhaus': {
+                'status': 'SUCCESS', 'hits': 1, 'query_scope': 'url', 'url_match_exact': True,
+                'query_term': 'https://bad.example.test/drop.exe',
+                'matched_url': 'https://bad.example.test/drop.exe', 'url_status': 'online',
+            }},
+        }
+        exact_result = FallbackIntegrationService.process_fallback_result(exact_data, db_alias='user_1')
+        self.assertTrue(exact_result['success'], exact_result)
+        exact_summary = ScanEvidenceSummary.objects.using('user_1').get(
+            scan_id=exact_scan.id, evidence_family='THREAT_INTELLIGENCE')
+        self.assertEqual(exact_summary.severity, 'CRITICAL')
+        self.assertIn('exact URL match', exact_summary.summary)
+        self.assertIn('https://bad.example.test/drop.exe', exact_summary.summary)
+
     def test_validation_failure_changes_nothing(self):
         scan = self.make_scan('user_1', self.alice)
         bad = self.fallback_result(scan, classification='Totally-Safe')

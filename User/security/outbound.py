@@ -395,9 +395,12 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
                                 retries=False, preload_content=False, assert_same_host=False)
         except urllib3.exceptions.SSLError as exc:
             raise OutboundError('tls_error', type(exc).__name__)
-        except (urllib3.exceptions.ConnectTimeoutError, urllib3.exceptions.ReadTimeoutError,
-                socket.timeout) as exc:
-            raise OutboundError('timeout', type(exc).__name__)
+        except urllib3.exceptions.ConnectTimeoutError as exc:
+            raise OutboundError('timeout', 'connect_timeout') from exc
+        except urllib3.exceptions.ReadTimeoutError as exc:
+            raise OutboundError('timeout', 'read_timeout') from exc
+        except socket.timeout as exc:
+            raise OutboundError('timeout', 'socket_timeout') from exc
         except urllib3.exceptions.HTTPError as exc:
             raise OutboundError('connection_failed', type(exc).__name__)
         except OSError as exc:
@@ -441,8 +444,10 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
                         truncated = True
                         timed_out = True
                         break
-            except (urllib3.exceptions.ReadTimeoutError, socket.timeout) as exc:
-                raise OutboundError('timeout', type(exc).__name__)
+            except urllib3.exceptions.ReadTimeoutError as exc:
+                raise OutboundError('timeout', 'read_timeout') from exc
+            except socket.timeout as exc:
+                raise OutboundError('timeout', 'read_timeout') from exc
             except urllib3.exceptions.HTTPError as exc:
                 raise OutboundError('connection_failed', type(exc).__name__)
         try:

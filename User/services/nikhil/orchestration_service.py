@@ -124,7 +124,8 @@ class FallbackOrchestrator:
     # as opposed to evidence about the target (e.g. connection refused by the site).
     # BLOCKED (outbound policy) is included: the target was never inspected.
     INCOMPLETE_STATUSES = {
-        'webpage': {'TIMEOUT', 'ERROR', 'BLOCKED'},
+        'webpage': {'TIMEOUT', 'ERROR', 'BLOCKED', 'FAILED', 'UNAVAILABLE', 'SKIPPED',
+                    'SSL_ERROR', 'REDIRECT_ERROR'},
         'network': {'TIMEOUT', 'ERROR', 'FAILED', 'BLOCKED'},
         'threat_intelligence': {'TIMEOUT', 'ERROR', 'UNAVAILABLE', 'RATE_LIMITED', 'SKIPPED_PRIVATE_TARGET'},
     }
@@ -322,9 +323,12 @@ class FallbackOrchestrator:
             prompt_injection_evidence = self.prompt_injection_detector.detect_prompt_injection(webpage_evidence)
         except Exception as e:
             logger.error("Prompt injection detection error for scan %s: %s", scan_id, type(e).__name__)
-            prompt_injection_evidence = {"prompt_injection_detected": False, "error": type(e).__name__,
+            prompt_injection_evidence = {"status": "UNAVAILABLE", "prompt_injection_detected": False,
+                                         "error": type(e).__name__,
                                          "matched_patterns": [], "confidence": 0.0}
-        timings['prompt_injection'] = {'seconds': round(time.perf_counter() - t, 3), 'status': 'DONE'}
+        timings['prompt_injection'] = {
+            'seconds': round(time.perf_counter() - t, 3),
+            'status': prompt_injection_evidence.get('status', 'NOT_CHECKED')}
 
         # 6. AI analysis (gatekeeper + provider manager), only if budget remains.
         # A webpage fetch blocked by policy (e.g. a redirect into a private network)
@@ -359,6 +363,12 @@ class FallbackOrchestrator:
             ai_evidence = collect('ai_analysis', fut_ai, lambda st, err: {
                 "status": st, "ai_required": True, "ai_called": True, "error": err,
                 "authoritative": False, "timestamp": time.time()})
+
+        logger.info(
+            "Scan %s AI analysis status=%s provider=%s model=%s attempts=%s latency_ms=%s",
+            scan_id, ai_evidence.get('status', 'NOT_RUN'), ai_evidence.get('provider'),
+            ai_evidence.get('model'), ai_evidence.get('provider_attempts', 0),
+            ai_evidence.get('total_latency_ms', 0))
 
         initial_ml_data = {"class": initial_prediction, "confidence": initial_confidence}
         if pari_features is not None:

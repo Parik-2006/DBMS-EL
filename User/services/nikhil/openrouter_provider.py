@@ -28,7 +28,7 @@ class OpenRouterProvider(AIProviderBase):
         super().__init__()
         self.enabled = os.environ.get('OPENROUTER_ENABLED', 'false').lower() in ('true', '1', 'yes')
         self.api_key = os.environ.get('OPENROUTER_API_KEY')
-        self.model = os.environ.get('OPENROUTER_MODEL', 'liquid/lfm-2.5-2.6b:free')
+        self.model = os.environ.get('OPENROUTER_MODEL', 'recursive/flint-v1.1:free')
 
     def _validate_free_model(self):
         """Validate that the configured model is explicitly free."""
@@ -122,6 +122,9 @@ class OpenRouterProvider(AIProviderBase):
 
             message = choices[0].get("message", {})
             raw_text = message.get("content", "")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                return self._build_empty_result(
+                    "INVALID_RESPONSE", "OpenRouter: Response content was empty", latency_ms)
 
             return self._parse_ai_response(raw_text, latency_ms)
 

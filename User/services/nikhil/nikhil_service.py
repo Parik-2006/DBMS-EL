@@ -148,7 +148,8 @@ class NikhilService:
             "network": evidence_data.get("network", {}).get("status", "UNKNOWN"),
             "visual": evidence_data.get("visual", {}).get("status", "UNAVAILABLE"),
             "threat_intelligence": evidence_data.get("threat_intelligence", {}).get("status", "UNAVAILABLE"),
-            "prompt_injection": "DETECTED" if evidence_data.get("prompt_injection", {}).get("prompt_injection_detected") else "NOT_DETECTED",
+            "prompt_injection": evidence_data.get("prompt_injection", {}).get(
+                "status", "NOT_CHECKED"),
             "ai": ai_status
         }
 

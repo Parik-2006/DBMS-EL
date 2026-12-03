@@ -486,8 +486,12 @@
                     <strong>Prompt Injection:</strong>
                     {% if module_statuses.prompt_injection == 'DETECTED' %}
                     <span class="badge badge-danger">DETECTED</span>
-                    {% else %}
+                    {% elif module_statuses.prompt_injection == 'NOT_DETECTED' %}
                     <span class="badge badge-success">NOT DETECTED</span>
+                    {% elif module_statuses.prompt_injection == 'NOT_CHECKED' %}
+                    <span class="badge badge-secondary">NOT CHECKED</span>
+                    {% else %}
+                    <span class="badge badge-warning">{{ module_statuses.prompt_injection|default:'UNAVAILABLE' }}</span>
                     {% endif %}
                   </div>
                   <div class="col-sm-6 module-item">

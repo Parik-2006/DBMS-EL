@@ -93,14 +93,18 @@ class HistoricalIntelligenceTests(TenantTestCase):
             'https://www.example.com/a', db_alias='user_2')
         self.assertFalse(result['match_found'])
 
-    def test_sql_history_reaches_final_classifier(self):
+    def test_sql_history_is_context_only_in_final_classifier(self):
         from User.services.nikhil.final_classifier import FinalClassifier
         previous = self.make_scan('user_1', self.alice, url='https://www.example.com/a', status='COMPLETED')
         FallbackIntegrationService.persist_final_decision(
             previous, {'final_classification': 'Malware', 'risk_score': 0.9, 'risk_level': 'HIGH'}, db='user_1')
         hist = HistoricalIntelligenceService.get_historical_intelligence('https://example.com/b', db_alias='user_1')
         result = FinalClassifier.classify('Benign', 0.5, {'threat_intelligence': {'local_correlation': hist}})
-        self.assertIn('SQL_CORRELATION', result['corroboration']['families_used'])
+        self.assertNotIn('SQL_CORRELATION', result['corroboration']['families_used'])
+        self.assertEqual(result['corroboration']['independent_families'], 0)
+        self.assertEqual(result['corroboration']['all_scores']['Malware'], 0.0)
+        self.assertTrue(any('Historical SQL context' in item
+                            for item in result['evidence_breakdown']['threat_intelligence']))
 
 
 class IPCorrelationTests(TenantTestCase):

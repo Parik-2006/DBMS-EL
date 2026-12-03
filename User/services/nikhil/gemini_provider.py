@@ -114,6 +114,9 @@ class GeminiProvider(AIProviderBase):
                 return self._build_empty_result("INVALID_RESPONSE", "Gemini: No parts in response", latency_ms)
 
             raw_text = parts[0].get("text", "")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                return self._build_empty_result(
+                    "INVALID_RESPONSE", "Gemini: Response content was empty", latency_ms)
 
             # Parse JSON from response
             return self._parse_ai_response(raw_text, latency_ms)

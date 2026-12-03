@@ -203,6 +203,20 @@ class NetworkAnalyzerTimeoutTests(SimpleTestCase):
 
 
 class WebpageAnalyzerDeadlineTests(SimpleTestCase):
+    def test_timeout_preserves_transport_phase(self):
+        timeout_cases = (
+            ('timeout', 'connect_timeout', 'connection establishment deadline exceeded'),
+            ('timeout', 'read_timeout', 'response read deadline exceeded'),
+            ('dns_timeout', '', 'DNS resolution deadline exceeded'),
+        )
+        for reason, detail, expected_cause in timeout_cases:
+            with self.subTest(expected_cause=expected_cause), \
+                    mock.patch.object(outbound, 'safe_request',
+                                      side_effect=outbound.OutboundError(reason, detail)):
+                evidence = WebpageAnalyzer.analyze_webpage('https://www.example.com/')
+            self.assertEqual(evidence['status'], 'TIMEOUT')
+            self.assertEqual(evidence['timeout_cause'], expected_cause)
+
     def test_slow_drip_response_is_cut_off_by_total_deadline(self):
         with LocalFixtureServer() as server, server.routed_to_fixture(), \
                 mock.patch.object(WebpageAnalyzer, 'MAX_FETCH_SECONDS', 1.5):
@@ -229,6 +243,162 @@ class WebpageAnalyzerDeadlineTests(SimpleTestCase):
         with LocalFixtureServer() as server:
             evidence = WebpageAnalyzer.analyze_webpage(server.base_url + '/')
         self.assertEqual(evidence['status'], 'BLOCKED')
+
+
+class AnalysisStatusRegressionTests(SimpleTestCase):
+    def test_html_fixture_collects_metadata_forms_scripts_and_links(self):
+        html = (
+            '<html><head><title>Fixture Login</title>'
+            '<meta name="description" content="Sign in">'
+            '<script src="/static/login.js"></script></head>'
+            '<body><form action="https://collector.example.net/submit">'
+            '<input type="password" name="password"></form>'
+            '<a href="/download.exe">Download</a></body></html>'
+        )
+        evidence = WebpageAnalyzer.analyze_html_fixture(html, 'https://example.com/login')
+        self.assertEqual(evidence['title'], 'Fixture Login')
+        self.assertEqual(evidence['metadata']['description'], 'Sign in')
+        self.assertEqual(evidence['page_structure']['num_forms'], 1)
+        self.assertTrue(evidence['forms'][0]['is_cross_domain'])
+        self.assertEqual(evidence['script_references'][0]['src'], '/static/login.js')
+        self.assertEqual(evidence['links'], ['https://example.com/download.exe'])
+        self.assertIn('PASSWORD_FORM', evidence['indicators'])
+        self.assertIn('CROSS_DOMAIN_FORM', evidence['indicators'])
+        self.assertIn('SUSPICIOUS_DOWNLOAD', evidence['indicators'])
+
+    def test_prompt_injection_status_distinguishes_unavailable_and_not_checked(self):
+        from User.services.nikhil.prompt_injection import PromptInjectionDetector
+
+        unavailable = PromptInjectionDetector.detect_prompt_injection({
+            'status': 'TIMEOUT', 'visible_text': '',
+        })
+        not_checked = PromptInjectionDetector.detect_prompt_injection({'status': 'NOT_RUN'})
+        not_detected = PromptInjectionDetector.detect_prompt_injection({
+            'status': 'SUCCESS', 'visible_text': 'Welcome to the documentation.',
+        })
+
+        self.assertEqual(unavailable['status'], 'UNAVAILABLE')
+        self.assertFalse(unavailable['prompt_injection_detected'])
+        self.assertNotIn('No prompt-injection', unavailable['explanation'])
+        self.assertEqual(not_checked['status'], 'NOT_CHECKED')
+        self.assertEqual(not_detected['status'], 'NOT_DETECTED')
+
+    def test_classifier_does_not_count_unavailable_or_not_run_as_coverage(self):
+        from User.services.nikhil.final_classifier import FinalClassifier
+
+        result = FinalClassifier.classify('Unknown', 0.4, {
+            'prompt_injection': {'status': 'UNAVAILABLE', 'prompt_injection_detected': False},
+            'ai_analysis': {'status': 'NOT_RUN'},
+        })
+        self.assertEqual(result['corroboration']['coverage'], 0)
+        self.assertEqual(
+            result['evidence_breakdown']['prompt_injection'],
+            ['Prompt-injection analysis: UNAVAILABLE'])
+
+    def test_failed_webpage_makes_investigation_incomplete(self):
+        complete, reasons = FallbackOrchestrator.assess_completeness({
+            'webpage': {'status': 'FAILED'},
+        })
+        self.assertFalse(complete)
+        self.assertIn('webpage: FAILED', reasons)
+
+    def test_indicator_identity_removes_recursive_historical_prefixes(self):
+        from User.services.nikhil.evidence_normalizer import canonical_indicator_identity
+
+        self.assertEqual(
+            canonical_indicator_identity(
+                'THREAT_INTEL:THREAT_INTEL:NETWORK:SSL_VERIFICATION_FAILED'),
+            'NETWORK:SSL_VERIFICATION_FAILED')
+        self.assertEqual(
+            canonical_indicator_identity('THREAT_INTEL:URLHAUS_MALWARE:example.com'),
+            'THREAT_INTEL:URLHAUS_MALWARE_URL')
+        self.assertEqual(
+            canonical_indicator_identity('THREAT_INTEL:THREAT_INTEL:URLHAUS_MALWARE:example.com'),
+            'THREAT_INTEL:URLHAUS_MALWARE_URL')
+        self.assertEqual(
+            canonical_indicator_identity('OTHER:URLhaus malware infrastructure (malware_download)'),
+            'THREAT_INTEL:URLHAUS_MALWARE_URL')
+        self.assertEqual(
+            canonical_indicator_identity('DOMAIN:Example.COM.'),
+            'DOMAIN:example.com')
+
+    def test_historical_and_ai_evidence_do_not_inflate_current_corroboration(self):
+        from User.services.nikhil.final_classifier import FinalClassifier
+
+        evidence = {
+            'threat_intelligence': {
+                'status': 'SUCCESS',
+                'local_correlation': {'known_malicious_in_domain': 3},
+                'sources': {'urlhaus': {
+                    'status': 'SUCCESS', 'hits': 1, 'query_scope': 'url',
+                    'url_match_exact': True, 'matched_url': 'https://bad.example/drop.exe',
+                    'threat': 'malware',
+                }},
+                'summary': {'positive_hits': 1},
+            },
+            'ai_analysis': {
+                'status': 'SUCCESS', 'provider': 'fixture', 'assessment': 'LIKELY_MALWARE',
+                'confidence': 0.8, 'supporting_evidence': ['URLhaus record'],
+            },
+        }
+        result = FinalClassifier.classify('Unknown', 0.4, evidence)
+
+        self.assertEqual(result['final_classification'], 'Unknown')
+        self.assertEqual(result['corroboration']['all_scores']['Malware'], 3.5)
+        self.assertEqual(result['corroboration']['families_used'], ['THREAT_INTEL'])
+        self.assertEqual(result['corroboration']['independent_families'], 1)
+        self.assertEqual(result['corroboration']['coverage'], 1)
+        self.assertNotIn('CORRELATION:HISTORICAL_MALICIOUS_DOMAIN', result['threat_indicators'])
+        self.assertTrue(any('not independently scored' in item
+                            for item in result['evidence_breakdown']['ai']))
+
+
+class VisualAnalyzerErrorTests(SimpleTestCase):
+    def test_browser_exception_details_are_retained(self):
+        from User.services.nikhil.visual_analyzer import VisualAnalyzer
+
+        fake_browser = mock.MagicMock()
+        fake_browser.new_context.return_value.new_page.return_value.goto.side_effect = (
+            RuntimeError('navigation timeout exceeded'))
+        fake_playwright = mock.MagicMock()
+        fake_playwright.chromium.launch.return_value = fake_browser
+
+        with override_settings(VISUAL_ANALYSIS_ENABLED=True), \
+                mock.patch('playwright.sync_api.sync_playwright') as sync_playwright, \
+                mock.patch.object(outbound, 'validate_url'), \
+                mock.patch.object(VisualAnalyzer, 'screenshot_location',
+                                  return_value=('not-written.png', '/media/not-written.png')):
+            sync_playwright.return_value.__enter__.return_value = fake_playwright
+            evidence = VisualAnalyzer.analyze_visual(
+                'https://example.com/', scan_id=10, tenant_id='guest',
+                investigation_id='12345678-1234-5678-1234-567812345678')
+
+        self.assertEqual(evidence['status'], 'UNAVAILABLE')
+        self.assertIn('navigation timeout exceeded', evidence['error'])
+
+    def test_historical_indicators_are_not_reexported_as_current_findings(self):
+        from User.services.nikhil.threat_intel import ThreatIntelService
+
+        trusted_domains = mock.MagicMock()
+        trusted_domains.lookup_domain.return_value = {'is_known': False, 'verified': False}
+        trusted_domains.extract_url_features.return_value = {}
+        service = ThreatIntelService(trusted_domains=trusted_domains)
+        sql_data = {
+            'status': 'SUCCESS',
+            'known_malicious_in_domain': 0,
+            'historical_indicators': [{
+                'type': 'THREAT_INTEL',
+                'value': 'THREAT_INTEL:NETWORK:SSL_VERIFICATION_FAILED',
+            }],
+        }
+        with mock.patch.object(service, '_check_local_sql', return_value=sql_data):
+            evidence = service.analyze_threat_intel(
+                'https://example.com/', external_lookups=False)
+
+        self.assertEqual(evidence['sources']['local_sql']['historical_indicators'],
+                         sql_data['historical_indicators'])
+        self.assertEqual(evidence['external_indicators'], [])
+        self.assertEqual(evidence['indicators'], [])
 
 
 def _stub_orchestrator(webpage_delay=0.0, network_delay=0.0, visual_delay=0.0, ti_delay=0.0,

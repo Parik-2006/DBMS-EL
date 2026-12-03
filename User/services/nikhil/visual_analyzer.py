@@ -1,10 +1,12 @@
 import os
+import re
 import time
 import logging
 
 from django.conf import settings
 
 from User.security import outbound
+from User.security.redaction import safe_exception_message
 from User.security.tenancy import is_valid_tenant_id, storage_key
 from User.services.domain_normalization import ensure_scheme
 
@@ -207,9 +209,11 @@ class VisualAnalyzer:
             }
             evidence["visual_findings"].append("Screenshot captured with controlled egress")
         except Exception as e:
-            logger.warning("Visual analysis failed: %s", type(e).__name__)
+            details = safe_exception_message(e, limit=1200)
+            details = re.sub(r'https?://[^\s\'"]+', '[target URL]', details)
+            logger.warning("Visual analysis failed for scan %s: %s", scan_id, details)
             evidence["status"] = "UNAVAILABLE"
-            evidence["error"] = f"Browser automation execution failed: {type(e).__name__}"
+            evidence["error"] = f"Browser automation execution failed: {details}"
             evidence["visual_findings"].append("Visual capture error")
         finally:
             if browser is not None:

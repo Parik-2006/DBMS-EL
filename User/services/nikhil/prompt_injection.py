@@ -56,10 +56,12 @@ class PromptInjectionDetector:
         """
         # Extract all text sources safely
         text_sources = []
+        webpage_status = None
         
         if isinstance(webpage_evidence, str):
             text_sources.append(("input_text", webpage_evidence))
         elif isinstance(webpage_evidence, dict):
+            webpage_status = webpage_evidence.get("status")
             visible_text = webpage_evidence.get("visible_text", "")
             if visible_text:
                 text_sources.append(("visible_text", visible_text))
@@ -136,7 +138,26 @@ class PromptInjectionDetector:
             detected = False
             explanation = "No prompt-injection or instruction-override patterns detected."
 
+        if detected:
+            status = "DETECTED"
+        elif webpage_status == "SUCCESS" or isinstance(webpage_evidence, str):
+            status = "NOT_DETECTED"
+        elif webpage_status in (None, "NOT_RUN", "PENDING"):
+            status = "NOT_CHECKED"
+        elif webpage_status == "SKIPPED":
+            status = "NOT_CHECKED"
+        else:
+            status = "UNAVAILABLE"
+
+        if status == "UNAVAILABLE" and not detected:
+            explanation = (
+                "Prompt-injection analysis unavailable because webpage content could not be collected "
+                f"(webpage status: {webpage_status}).")
+        elif status == "NOT_CHECKED":
+            explanation = "Prompt-injection analysis was not run because no inspectable webpage content was available."
+
         return {
+            "status": status,
             "prompt_injection_detected": detected,
             "confidence": confidence,
             "matched_patterns": matched_patterns,

@@ -78,7 +78,7 @@ confidence is below the threshold. Code identifiers (`NikhilService`, `pari_*` t
 | Logging | `test_prediction_logs_contain_no_user_or_url`, `test_registration_and_login_logs_contain_no_username_or_email` |
 | Deployment | `regression_tests/test_deployment_config.py` (gunicorn timeout > budget + wait, shared cache, no auto-deploy, migration gate, no secrets) |
 
-Run: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (202 tests, OK).
+Run when this report was first written: `python manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` (202 tests, OK). The current final run is recorded in §7.
 
 ## 4. Performance (local fixture benchmark — not production numbers)
 
@@ -101,12 +101,75 @@ comparable with the fixture numbers above.
 * The investigation still runs synchronously inside the request (bounded by `NIKHIL_MAX_SECONDS`; gunicorn
   `--timeout 120`). A background queue is future work.
 * `CACHE_ONLY` evidence is lost on process restart; it is reported as non-durable for that reason.
-* Live MongoDB Atlas was **not** verified from the development network: outbound TCP 27017 is blocked there
-  (see `docs/COMPLETE_INTEGRATION_REPORT.md` §13).
+* MongoDB availability was intermittent in the latest live checks: one scan was stored and read back from MongoDB,
+  while a subsequent scan timed out during server selection and remained `CACHE_ONLY` (§7). This supersedes the
+  earlier development-network-only observation below.
 
 ## 6. Addendum (2026-12-03)
 * `NOT_CONFIGURED` was reported by the repository but was not a valid `Scan.forensic_status` choice, so scans run
   without MongoDB stayed `PENDING`. Fixed with migration 0014 and a regression test.
 * MongoDB on the development network: TCP 27017 is blocked by the network (verified against an unrelated host);
-  evidence is kept as `CACHE_ONLY` and reported as non-durable.
+  that was the result at the time of this addendum; see §7 for later successful and timed-out live attempts.
 See `docs/FINAL_PROJECT_VERIFICATION_REPORT.md` for the final stabilization (2026-12-03).
+
+## 7. Final classification accuracy investigation (2026-12-03)
+
+### URLhaus false positive and provenance
+
+The live URLhaus `/v1/url/` response for `https://example.com/` was exactly `{"query_status":"no_results"}`.
+The separate `/v1/host/` response was `query_status:"ok"`, `host:"example.com"`, `url_count:"6"`; its returned
+record included ID `3949568`, URL `http://example.com/test_drop_check`, status `offline`, threat
+`malware_download`, date `2026-10-13 14:15:06 UTC`, and reference
+`https://urlhaus.abuse.ch/url/3949568/`. The path is not `/`, so the host aggregate did not identify the submitted
+URL. The earlier service replaced a negative exact-URL response with the positive host aggregate, treated that
+aggregate as an exact URL match, and defaulted a missing status to `active`; that combination incorrectly emitted a
+critical URLhaus malware indicator. URLhaus documents `/url/` as a URL lookup and `/host/` as a host lookup that
+returns URL records associated with the host ([API documentation](https://urlhaus-api.abuse.ch/)).
+
+The provider now retains the exact and host query responses separately, compares the returned URL scheme, host,
+path, and query before setting `url_match_exact`, and retains the returned URL status and record reference. A host
+aggregate with no matching listed URL is explicitly host-scoped, names the listed paths/statuses, and cannot set
+`known_malware_url`. Exact URLhaus matches retain the strong Malware contribution (+3.5); host-only association is
+limited to a weak contextual contribution (+1.0 in the Threat Intelligence family), so it cannot classify a scan
+by itself. Missing or contradictory provenance is not promoted to an exact match.
+
+### False-positive checks and labelled fixtures
+
+Historical SQL malicious-domain counts and historical indicator rows remain visible as context but do not add
+classification scores, current indicators, or corroboration families. Shared/co-hosted IP history is not treated as
+evidence about the submitted URL. Indicator prefixes are canonicalized and duplicate identities are persisted once.
+AI output remains supporting interpretation and does not change class scores or create an evidence family.
+
+Controlled fixtures classified corroborated Benign, Phishing, and Malware examples to their respective labels. A
+Defacement text signal with a high-confidence `LIKELY_DEFACEMENT` AI interpretation and only one current family
+remained `Unknown`. An isolated high AbuseIPDB score, historical records, or AI interpretation likewise did not
+force a verdict. The 75% Random Forest threshold and model were unchanged. The seven evidence breakdowns are
+URL legitimacy, webpage, network, visual, threat intelligence, prompt injection, and AI. Prompt-injection
+`UNAVAILABLE`/`NOT_CHECKED` is not reported as a clean check, and incomplete collection does not produce Benign.
+
+Representative live safe targets `https://example.com/` (scan 1133) and `https://example.org/` (scan 1134) both
+finished as `Unknown`; they were not forced to Benign based on sparse or inconclusive external evidence. Scan 1133
+preserved the initial Random Forest prediction and its `0.75` threshold, completed all seven MySQL evidence-family
+summaries, and stored its final `Unknown` decision in MySQL. Its forensic status was `STORED`; a direct MongoDB
+collection read confirmed the document and the Mongo reference matched the MySQL result. The scan's AI gatekeeper
+did not require a model call (`ai_called=false`). Scan 1134 also completed in MySQL with seven evidence-family
+summaries and `Unknown`, but a MongoDB server-selection timeout left it `CACHE_ONLY`; no durable Mongo document
+was confirmed for that scan. No existing records were deleted.
+
+The separate free-only AI failover check deliberately returned `INVALID_RESPONSE` from a mocked first Gemini
+attempt, then made a live request through the configured OpenRouter free model; the second provider succeeded.
+Both attempts were within the two-provider limit, with no paid provider enabled or called. The standard `mongodb`
+URI scheme and free-only configuration were preserved; secrets are not recorded here.
+
+### Final verification and remaining issue
+
+The final official regression and deployment-safeguard command
+`manage.py test User.tests regression_tests --settings=MaliciousBot.settings_test` passed all 225 tests (system
+check clean). The focused accuracy, persistence, and threat-intelligence run passed 72 tests; the supplemental
+Nikhil suite passed 62 tests. The deployment tests verify the migration gate, disabled automatic deploy, and
+absence of secrets in deployment configuration. No production deployment was performed.
+
+The remaining live issue is intermittent MongoDB Atlas server selection from this environment: scan 1133 proved
+write/read persistence, while scan 1134 timed out and remained cache-only. Recheck Atlas/network stability before
+claiming reliable persistence for every scan. The URLhaus `example.com` host record itself is a real, offline,
+different-path record; it is retained as host context and is no longer an exact-URL malware finding.

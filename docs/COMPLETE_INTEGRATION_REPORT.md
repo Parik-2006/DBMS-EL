@@ -222,7 +222,7 @@ an injected resolver/transport); TLS verification is never disabled; no secrets 
 logs carry no user names, e-mails or URLs; external-provider calls fail closed; build-time migrations are gated.
 
 ## 23. Blockers and required actions
-1. **MongoDB live verification** — run from a network that allows outbound TCP 27017 and confirm the Atlas IP allowlist.
+1. **MongoDB live reliability** — a later live investigation stored and directly read back scan 1133, while scan 1134 timed out during server selection and remained `CACHE_ONLY`. Verify Atlas/network stability before claiming every scan is durable; see `docs/INVESTIGATION_RELIABILITY_REPORT.md` §7.
 2. **Production migrations 0012/0013** — take a backup of the Aiven databases, then deploy once with
    `ALLOW_BUILD_MIGRATIONS=true` (or run `migrate` manually), then set it back to `false`.
 3. **Render dashboard** — confirm auto-deploy is off and the tracked branch; confirm GitHub branch protection.
@@ -253,3 +253,8 @@ python manage.py check && python manage.py makemigrations --check --dry-run
 * MongoDB root cause re-verified: the current network blocks TCP 27017 (an unrelated test host on 27017 also times
   out; 443/8080 open). DNS, configuration and code are correct.
 See `docs/FINAL_PROJECT_VERIFICATION_REPORT.md` for the final stabilization (2026-12-03).
+
+## 27. Final classification accuracy investigation (2026-12-03)
+* URLhaus exact lookup for `https://example.com/` returned `no_results`; host lookup listed a different, offline path (`/test_drop_check`, record 3949568). The exact-versus-host distinction and raw provenance are documented in `docs/INVESTIGATION_RELIABILITY_REPORT.md` §7.
+* Final regression/deployment safeguard suite: 225 tests passed. Representative safe scans 1133 (`example.com`) and 1134 (`example.org`) both ended `Unknown`; 1133 was confirmed stored in both MySQL and MongoDB, while 1134 was MySQL-persisted and Mongo `CACHE_ONLY` after a server-selection timeout.
+* No production deployment was performed. Current branch synchronization and commit details are recorded in the final delivery summary.
