@@ -187,6 +187,8 @@ class NetworkAnalyzerTimeoutTests(SimpleTestCase):
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         with mock.patch.object(outbound, 'safe_request', side_effect=outbound.OutboundError('timeout', 'fixture')), \
+                mock.patch('User.services.nikhil.network_analyzer.socket.gethostbyaddr',
+                           side_effect=OSError('no PTR (fixture)')), \
                 mock.patch.object(NetworkAnalyzer, '_inspect_ssl_certificate'):
             threads = [threading.Thread(target=NetworkAnalyzer.analyze_network,
                                         args=(f'http://site{i}.example.com/',)) for i in range(8)]
@@ -367,6 +369,35 @@ class OrchestratorTests(SimpleTestCase):
         orch.ai_analyzer.analyze_with_ai.assert_not_called()
         self.assertEqual(evidence['ai_analysis']['skipped_reason'], 'private_target')
         self.assertFalse(evidence['investigation']['complete'])
+
+    def test_network_failure_on_internal_host_fails_closed(self):
+        """Network TIMEOUT/ERROR on an internal-looking host: no TI provider or AI call."""
+        for status in ('TIMEOUT', 'ERROR', 'FAILED'):
+            for host_url in ('http://intranet.corp/admin', 'http://localhost:8080/', 'http://10.0.0.5/'):
+                probe = {}
+                orch = _stub_orchestrator(ti_probe=probe)
+                orch.network_analyzer = mock.Mock(analyze_network=lambda url, st=status: {
+                    'status': st, 'network_findings': [], 'ip_resolution': {}, 'domain': None})
+                evidence, _ = orch.perform_deep_analysis(12, host_url, tenant_id='guest')
+                self.assertFalse(probe['external_lookups'], (status, host_url))
+                orch.ai_analyzer.analyze_with_ai.assert_not_called()
+                self.assertFalse(evidence['investigation']['complete'])
+
+    def test_network_failure_on_public_domain_still_consults_providers(self):
+        probe = {}
+        orch = _stub_orchestrator(ti_probe=probe)
+        orch.network_analyzer = mock.Mock(analyze_network=lambda url: {
+            'status': 'TIMEOUT', 'network_findings': [], 'ip_resolution': {}, 'domain': None})
+        orch.perform_deep_analysis(13, 'https://login.example.com/', tenant_id='guest')
+        self.assertTrue(probe['external_lookups'])
+
+    def test_blocked_webpage_keeps_evidence_from_ai(self):
+        orch = _stub_orchestrator()
+        orch.webpage_analyzer = mock.Mock(analyze_webpage=lambda url: {
+            'status': 'BLOCKED', 'security_block': 'non_public_destination', 'indicators': [], 'findings': []})
+        evidence, _ = orch.perform_deep_analysis(14, 'https://redirector.example.com/', tenant_id='guest')
+        orch.ai_analyzer.analyze_with_ai.assert_not_called()
+        self.assertEqual(evidence['ai_analysis']['skipped_reason'], 'private_target')
 
     def test_threat_intel_service_skips_external_providers_for_private_target(self):
         from User.services.nikhil.threat_intel import ThreatIntelService

@@ -159,6 +159,29 @@ class FallbackOrchestrator:
         except (TypeError, ValueError):
             return float(cls.MAX_TOTAL_SECONDS)
 
+    @staticmethod
+    def external_lookups_allowed(url, network_evidence):
+        """May this target's URL/evidence be sent to external TI or LLM providers?
+
+        Fail closed. Allowed when the network collector validated the destination as
+        public (status SUCCESS: every resolved address passed the outbound policy),
+        or -- when network evidence is unavailable (timeout/error) -- only for a
+        non-IP hostname under a recognised public suffix. Never for a BLOCKED
+        target, IP literals that were not validated, or names without a public
+        suffix (localhost, intranet.corp, *.internal...).
+        """
+        status = (network_evidence or {}).get("status")
+        if status == "BLOCKED":
+            return False
+        if status == "SUCCESS":
+            return True
+        try:
+            from User.services.domain_normalization import normalize_url
+            norm = normalize_url(url)
+        except Exception:
+            return False
+        return bool(norm.hostname) and not norm.is_ip and bool(norm.suffix)
+
     def _run_visual(self, url, scan_id, tenant_id, investigation_id):
         """Chromium is the heaviest collector: cap concurrent browsers per process."""
         if not _visual_slots.acquire(timeout=VISUAL_QUEUE_SECONDS):
@@ -264,9 +287,9 @@ class FallbackOrchestrator:
         network_evidence = collect('network', fut_network, lambda st, err: {
             "status": st, "error": err, "network_findings": [], "ip_resolution": {}, "domain": None})
 
-        # A target rejected by the outbound policy (private/internal) is never sent to
-        # external threat-intelligence or LLM providers.
-        external_ok = network_evidence.get("status") != "BLOCKED"
+        # Fail closed: the URL goes to external threat-intelligence / LLM providers only
+        # if the target is known to be public (see external_lookups_allowed).
+        external_ok = self.external_lookups_allowed(url, network_evidence)
 
         # 4. Threat intelligence: starts as soon as network evidence (IP) is available.
         resolved_ip = (network_evidence.get("ip_resolution") or {}).get("primary_ip")
@@ -303,7 +326,11 @@ class FallbackOrchestrator:
                                          "matched_patterns": [], "confidence": 0.0}
         timings['prompt_injection'] = {'seconds': round(time.perf_counter() - t, 3), 'status': 'DONE'}
 
-        # 6. AI analysis (gatekeeper + provider manager), only if budget remains
+        # 6. AI analysis (gatekeeper + provider manager), only if budget remains.
+        # A webpage fetch blocked by policy (e.g. a redirect into a private network)
+        # also keeps page evidence away from external AI providers.
+        if external_ok and webpage_evidence.get("status") == "BLOCKED":
+            external_ok = False
         if not external_ok:
             ai_evidence = {"status": "NOT_RUN", "ai_required": False, "ai_called": False,
                            "skipped_reason": "private_target",

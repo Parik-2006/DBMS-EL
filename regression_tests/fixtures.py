@@ -49,8 +49,10 @@ class LocalFixtureServer:
     The outbound security policy (correctly) refuses loopback destinations, so
     collectors are pointed at the synthetic public host ``fixture.test`` and
     ``routed_to_fixture()`` installs a fake resolver (fixture.test -> a public
-    documentation-range address) plus a transport that delivers the pinned
-    connection to this local server. Policy validation still runs unchanged.
+    address) plus a transport that delivers the pinned HTTP connection to this
+    local server. Policy validation still runs unchanged. Only the HTTP transport
+    is redirected: TLS inspection and reverse DNS open their own sockets and must
+    be stubbed separately.
     """
 
     def __enter__(self):
@@ -97,7 +99,10 @@ class LocalFixtureServer:
 
 FIXTURE_HOST = 'fixture.test'
 FIXTURE_URL = f'http://{FIXTURE_HOST}'
-FIXTURE_PUBLIC_IP = '93.184.216.34'  # synthetic answer; never contacted (transport is redirected)
+# Synthetic DNS answer. The HTTP transport (outbound._make_pool) is redirected to the
+# local server; anything that opens its own socket (NetworkAnalyzer TLS inspection,
+# reverse DNS) must be stubbed by the caller, or it would contact this address.
+FIXTURE_PUBLIC_IP = '93.184.216.34'
 
 
 def fixture_resolver(host, port):
