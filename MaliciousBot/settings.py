@@ -360,15 +360,22 @@ TRUSTED_PROXY_COUNT = env_int('TRUSTED_PROXY_COUNT', 1 if is_production_runtime(
 
 LOGIN_URL = '/login'
 
+# Logging: application logs (timings, persistence status) at INFO with secrets
+# redacted from every record. Application log statements do not write personal
+# data (usernames, emails, submitted URLs).
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
     'filters': {
         'redact_secrets': {'()': 'User.security.redaction.RedactingFilter'},
     },
+    'formatters': {
+        'plain': {'format': '[{asctime}] {levelname} {name}: {message}', 'style': '{'},
+    },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
+            'formatter': 'plain',
             'filters': ['redact_secrets'],
         },
     },

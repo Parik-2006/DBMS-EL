@@ -106,6 +106,7 @@ class SafeResponse:
     truncated: bool = False
     peer_ip: Optional[str] = None
     elapsed: float = 0.0
+    timed_out: bool = False   # body cut off by the overall deadline (partial content)
 
 
 def allowed_ports() -> frozenset:
@@ -420,9 +421,17 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
 
         body = bytearray()
         truncated = False
+        timed_out = False
         if read_body and method != 'HEAD':
             try:
-                for chunk in resp.stream(8192):
+                # read1() returns as soon as *some* data arrives (one socket read, bounded
+                # by the per-read timeout). stream(8192)/read(8192) loop inside urllib3
+                # until 8 KiB or EOF arrive, so against a server trickling bytes the
+                # deadline below was never checked (observed: 60 s+ per scan).
+                while True:
+                    chunk = resp.read1(8192, decode_content=True)
+                    if not chunk:
+                        break
                     body.extend(chunk)
                     if len(body) > max_bytes:
                         body = body[:max_bytes]
@@ -430,6 +439,7 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
                         break
                     if time.monotonic() - start > total_timeout:
                         truncated = True
+                        timed_out = True
                         break
             except (urllib3.exceptions.ReadTimeoutError, socket.timeout) as exc:
                 raise OutboundError('timeout', type(exc).__name__)
@@ -441,7 +451,7 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
             pass
         return SafeResponse(url=target.url, status=status, headers=resp_headers, body=bytes(body),
                             history=history + [target.url] if history else [], truncated=truncated,
-                            peer_ip=ip, elapsed=time.monotonic() - start)
+                            peer_ip=ip, elapsed=time.monotonic() - start, timed_out=timed_out)
 
 
 def inspect_tls(url: str, timeout: float = 3.0, port: int = 443) -> dict:

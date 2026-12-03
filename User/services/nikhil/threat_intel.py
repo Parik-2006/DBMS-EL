@@ -51,7 +51,8 @@ class ThreatIntelService:
         self.trusted_domains = trusted_domains or TrustedDomainService()
 
     @class_or_instance_method
-    def analyze_threat_intel(self, url: str, domain: str = None, ip: str = None, scan_id: int = None, db_alias: str = None) -> dict:
+    def analyze_threat_intel(self, url: str, domain: str = None, ip: str = None, scan_id: int = None,
+                             db_alias: str = None, external_lookups: bool = True) -> dict:
         """
         Execute deterministic, targeted threat intelligence correlation.
 
@@ -61,6 +62,9 @@ class ThreatIntelService:
             ip: optional str resolved IP address
             scan_id: optional int current scan ID to exclude from historical correlation
             db_alias: optional str database connection alias for isolation
+            external_lookups: False when the outbound security policy rejected the
+                target (private, loopback, internal...). Local SQL and trusted-domain
+                correlation still run; nothing is sent to external providers.
 
         Returns:
             dict: Structured, normalized threat intelligence evidence
@@ -179,6 +183,19 @@ class ThreatIntelService:
         except Exception as e:
             logger.warning(f"URL features extraction exception: {e}")
             evidence["url_features"] = {"error": str(e)}
+
+        if not external_lookups:
+            for name in ("threatfox", "urlhaus", "abuseipdb"):
+                evidence["sources"][name]["status"] = "SKIPPED_PRIVATE_TARGET"
+            evidence["status"] = "SKIPPED_PRIVATE_TARGET"
+            evidence["reputation"] = "UNKNOWN"
+            evidence["summary"]["external_ti_status"] = "SKIPPED_PRIVATE_TARGET"
+            evidence["summary"]["threat_intel_ui_summary"] = (
+                "SKIPPED · Target rejected by outbound security policy; not submitted to external providers "
+                "· Local SQL/Domain correlation active")
+            evidence["limitations"].append(
+                "Target is not a public destination; external threat intelligence was not queried.")
+            return evidence
 
         # -------------------------------------------------------------
         # 3. Check Free-Only Policy & Commercial Provider Guard

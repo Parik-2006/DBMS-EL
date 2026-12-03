@@ -3,6 +3,8 @@ from django.http import HttpResponseRedirect, JsonResponse
 from django.views.decorators.http import require_POST
 from datetime import datetime
 import logging
+
+logger = logging.getLogger(__name__)
 # Create your views here.
 from django.contrib.auth.models import User,auth
 from django.contrib import messages
@@ -71,7 +73,7 @@ def extract_root_domain(url):
                 return parts[-2]
             return domain
     except Exception as e:
-        print(f"Error extracting root domain from {url}: {e}")
+        logger.warning("Root domain extraction failed: %s", type(e).__name__)
         return "unknown"
 
 # Define feature extraction functions if ML is available
@@ -327,8 +329,6 @@ if os.environ.get('RENDER') or os.environ.get('PRODUCTION') or not os.path.exist
     # Model will be trained lazily on first prediction request
     print("Running in production mode - model training will happen on first prediction request")
 
-logger = logging.getLogger(__name__)
-
 URL_MAX_LENGTH = 500  # pari_url.url column length (strict SQL mode rejects longer values)
 _URL_FORBIDDEN_CHARS = re.compile(r'[\x00-\x20\x7f]')
 _GENERIC_ERROR = 'An internal error occurred while processing your request. Please try again.'
@@ -560,46 +560,76 @@ def adminhome(request):
     return render(request, 'adminhome.html', {'data': rows, 'tenants': tenants})
 
 
-def predict(request):
-    if request.method != 'POST':
-        return render(request, 'predict.html')
+# ---------------------------------------------------------------------------
+# Prediction (Primary Analysis -> optional Secondary Deep Analysis)
+# ---------------------------------------------------------------------------
+PREDICT_RESULT_TTL_SECONDS = 15 * 60
+_SUBMISSION_TOKEN_RE = re.compile(r'^[0-9a-f]{32}$')
 
-    url = request.POST.get('url', '').strip()
-    user = request.user
-    if not user.is_authenticated:
-        messages.error(request, 'You must be logged in to make predictions')
-        return HttpResponseRedirect('/login')
 
-    error = _validate_submitted_url(url)
-    if error:
-        messages.error(request, error)
-        response = render(request, 'predict.html', {'url': url[:URL_MAX_LENGTH]})
-        response.status_code = 400
-        return response
+def _new_submission_token():
+    import uuid
+    return uuid.uuid4().hex
 
-    from User.security import ratelimit
-    allowed, retry_after = ratelimit.hit('scan', f"user:{user.id}")
-    if not allowed:
-        return _too_many_requests(request, 'predict.html', 'Scan rate limit reached. Please wait before submitting more URLs.',
-                                  retry_after)
 
-    if not ML_AVAILABLE:
-        # Truthful status: no fabricated "Safe" result when the ML engine is missing.
-        logger.error("[PREDICT] ML dependencies unavailable; scan not performed")
-        messages.error(request, 'The ML analysis engine is unavailable on this server. No classification was produced.')
-        response = render(request, 'predict.html', {'url': url, 'error': 'ML engine unavailable'})
-        response.status_code = 503
-        return response
+def _render_predict(request, context=None, status=200):
+    """Render predict.html with a fresh one-time submission token."""
+    from django.conf import settings as dj_settings
+    ctx = dict(context or {})
+    ctx['submission_token'] = _new_submission_token()
+    # From settings, not FallbackOrchestrator, so GET /predict does not import every collector.
+    try:
+        budget = int(float(getattr(dj_settings, 'NIKHIL_MAX_SECONDS', 45)))
+    except (TypeError, ValueError):
+        budget = 45
+    ctx.setdefault('secondary_budget_seconds', budget)
+    response = render(request, 'predict.html', ctx)
+    response.status_code = status
+    return response
 
-    if not model_trained:
-        messages.info(request, 'Training model on first request... Please wait.')
-        if not train_model():
-            logger.error("[PREDICT] model training failed")
-            messages.error(request, 'Failed to train prediction model')
-            response = render(request, 'predict.html', {'url': url})
-            response.status_code = 503
-            return response
 
+def _await_original_submission(result_key):
+    """A duplicate POST of an in-flight submission: wait for the original's result
+    instead of starting a second investigation (no second Scan row). Works across
+    gunicorn workers when the cache is shared (CACHE_BACKEND=database)."""
+    import time
+    from django.conf import settings as dj_settings
+    from django.core.cache import cache
+    budget = float(getattr(dj_settings, 'NIKHIL_MAX_SECONDS', 45) or 45)
+    deadline = time.monotonic() + budget + 30
+    while time.monotonic() < deadline:
+        stored = cache.get(result_key)
+        if stored is not None:
+            ctx = dict(stored.get('context') or {})
+            ctx['notices'] = list(ctx.get('notices', [])) + [
+                ('info', 'This form was submitted more than once; showing the result of the '
+                         'original submission instead of running a second analysis.')]
+            return ctx, int(stored.get('status', 200))
+        time.sleep(0.25)
+    return {'notices': [('warning', 'This URL is still being analysed from an earlier submission. '
+                                    'Its result will appear in History when it finishes.')]}, 202
+
+
+def _forensic_notice(forensic_status):
+    if forensic_status == 'STORED':
+        return None
+    if forensic_status == 'NOT_CONFIGURED':
+        return ('info', 'Forensic evidence storage (MongoDB) is not configured; the detailed '
+                        'evidence was kept in server memory only.')
+    return ('warning', 'The classification was saved, but the detailed forensic evidence could not be '
+                       'stored in MongoDB (database unreachable). It is kept temporarily in server memory '
+                       'only and will be lost on restart.')
+
+
+def _run_prediction(request, url, user):
+    """Primary Analysis and, when uncertain, Secondary Deep Analysis.
+
+    Returns (template context, HTTP status). All tenant data is written through the
+    explicit tenant alias; the scan state machine is CONFIDENT | UNCERTAIN ->
+    DEEP_ANALYSIS -> COMPLETED | FAILED (the Primary Analysis prediction is never
+    overwritten).
+    """
+    import time
     from User.models import Domain, URL
     from User.services import get_confidence_threshold
     from User.services.domain_normalization import normalize_url
@@ -607,6 +637,15 @@ def predict(request):
     from User.services.ml_service import MLPredictionService
     from User.services.nikhil.nikhil_service import NikhilService
     from User.security.tenancy import tenant_id_for_alias
+
+    notices = []
+    t_primary = time.perf_counter()
+    if not model_trained:
+        logger.info("[PREDICT] training Primary Analysis model on first request")
+        if not train_model():
+            logger.error("[PREDICT] Primary Analysis model training failed")
+            return {'url': url, 'error': 'The Primary Analysis model could not be loaded. '
+                                         'Please try again later.'}, 503
 
     alias = getattr(request, 'user_db', None) or 'guest_db'
     tenant_id = getattr(request, 'tenant_id', None) or tenant_id_for_alias(alias)
@@ -625,7 +664,7 @@ def predict(request):
         if url_obj.domain_id is None:
             URL.objects.using(alias).filter(id=url_obj.id).update(domain=domain_obj)
 
-        # 2. Scan record + 3. PARI prediction (atomic on the tenant DB)
+        # 2. Scan record + 3. Primary Analysis prediction (atomic on the tenant DB)
         scan = MLPredictionService.create_scan_record(url_obj, user=user, db=alias)
         pred_data = MLPredictionService.make_prediction(pipeline, url, scan, db=alias)
         initial_prediction = pred_data['predicted_class']
@@ -633,14 +672,15 @@ def predict(request):
         initial_confidence_str = f"{initial_confidence_float * 100:.2f}%"
         is_confident = pred_data['is_confident']
         threshold = get_confidence_threshold()
-        logger.info("[PREDICT] scan %s: %s @ %s (threshold %.2f, confident=%s)",
-                    scan.id, initial_prediction, initial_confidence_str, threshold, is_confident)
+        primary_seconds = time.perf_counter() - t_primary
+        logger.info("[PREDICT] scan %s Primary Analysis=%s confidence=%.4f threshold=%.2f confident=%s (%.2fs)",
+                    scan.id, initial_prediction, initial_confidence_float, threshold, is_confident,
+                    primary_seconds)
 
-        context = {'url': url, 'scan_id': scan.id}
+        context = {'url': url, 'scan_id': scan.id, 'primary_seconds': f"{primary_seconds:.2f}"}
 
         if is_confident:
             prediction_result = f"URL classified as: {initial_prediction} (Confidence: {initial_confidence_str})"
-            messages.success(request, f'Prediction completed: {initial_prediction} ({initial_confidence_str})')
             MaliciousBot.objects.using(alias).create(
                 user=user, url=url, scan=scan, prediction=prediction_result,
                 prediction_type=initial_prediction, confidence=initial_confidence_str)
@@ -651,11 +691,14 @@ def predict(request):
                 'prediction_type': initial_prediction,
                 'confidence': initial_confidence_str,
                 'model_name': 'RandomForest',
+                'notices': notices,
             })
-            return render(request, 'predict.html', context)
+            return context, 200
 
-        # UNCERTAIN -> Nikhil fallback (explicit tenant identity everywhere)
+        # UNCERTAIN -> Secondary Deep Analysis (explicit tenant identity everywhere)
         FallbackIntegrationService.mark_deep_analysis_started(scan, db=alias)
+        logger.info("[PREDICT] scan %s uncertain: starting Secondary Deep Analysis", scan.id)
+        t_secondary = time.perf_counter()
         try:
             analysis_result = NikhilService().analyze_uncertain_url({
                 'scan_id': scan.id,
@@ -669,37 +712,57 @@ def predict(request):
                 'investigation_id': str(scan.investigation_id),
             })
         except Exception as exc:
-            logger.error("[PREDICT] deep analysis failed for scan %s: %s", scan.id, type(exc).__name__)
-            FallbackIntegrationService.mark_scan_failed(scan.id, f"Deep analysis failed: {type(exc).__name__}", db=alias)
-            messages.error(request, 'Deep analysis could not be completed. The initial ML prediction was preserved.')
-            context.update({'is_confident': False, 'status': 'FAILED', 'initial_prediction': initial_prediction,
-                            'initial_confidence': initial_confidence_str, 'error': 'Deep analysis failed'})
-            return render(request, 'predict.html', context)
+            logger.error("[PREDICT] Secondary Deep Analysis failed for scan %s: %s", scan.id, type(exc).__name__)
+            FallbackIntegrationService.mark_scan_failed(
+                scan.id, f"Deep analysis failed: {type(exc).__name__}", db=alias)
+            context.update({
+                'is_confident': False, 'status': 'FAILED', 'initial_prediction': initial_prediction,
+                'initial_confidence': initial_confidence_str,
+                'error': 'Secondary Deep Analysis could not be completed. '
+                         'The Primary Analysis prediction was preserved.',
+                'notices': notices,
+            })
+            return context, 200
+        secondary_seconds = time.perf_counter() - t_secondary
 
         fallback_processed = FallbackIntegrationService.process_fallback_result(
             analysis_result, db_alias=alias, tenant_id=tenant_id)
+        forensic_status = analysis_result.get('forensic_status', 'UNKNOWN')
+        investigation_complete = analysis_result.get('investigation_complete', True)
+        incomplete_reasons = analysis_result.get('incomplete_reasons', [])
+        logger.info("[PREDICT] scan %s Secondary Deep Analysis %.2fs; classification saved=%s; "
+                    "forensic evidence=%s; complete=%s", scan.id, secondary_seconds,
+                    fallback_processed.get('success'), forensic_status, investigation_complete)
         if not fallback_processed.get('success'):
-            logger.error("[PREDICT] fallback persistence failed for scan %s: %s", scan.id,
-                         fallback_processed.get('errors'))
+            logger.error("[PREDICT] scan %s result not saved: %s", scan.id, fallback_processed.get('errors'))
             FallbackIntegrationService.mark_scan_failed(
                 scan.id, (fallback_processed.get('errors') or ['Fallback persistence failed'])[0], db=alias)
-            messages.error(request, 'The deep-analysis result could not be saved; the scan is marked as failed.')
 
         final_classification = analysis_result.get('final_classification', 'Unknown')
         risk_level = analysis_result.get('risk_level', 'MEDIUM')
         risk_score = analysis_result.get('risk_score', 0.5)
-        visual_snapshot = (analysis_result.get('evidence_data', {}).get('visual', {}) or {}).get('screenshot_reference')
+        visual_snapshot = ((analysis_result.get('evidence_data') or {}).get('visual') or {}).get('screenshot_reference')
 
-        prediction_result = f"Deep Analysis Result: {final_classification} (Risk: {risk_level}, Score: {risk_score:.2f})"
+        if not investigation_complete:
+            notices.append(('warning', 'Secondary Deep Analysis was incomplete: '
+                            + '; '.join(incomplete_reasons)
+                            + '. The result is based only on the evidence that could be collected'
+                            + (' and needs review.' if final_classification == 'Unknown' else '.')))
         if fallback_processed.get('success'):
-            messages.info(request, f'Deep analysis complete: {final_classification} '
-                                   f'(Initial: {initial_prediction} @ {initial_confidence_str})')
+            forensic = _forensic_notice(forensic_status)
+            if forensic:
+                notices.append(forensic)
             MaliciousBot.objects.using(alias).create(
                 user=user, url=url, scan=scan,
-                prediction=f"Initial: {initial_prediction} ({initial_confidence_str}) → Fallback: {final_classification} "
-                           f"(Risk: {risk_level}, Score: {risk_score:.2f})",
+                prediction=(f"Primary Analysis: {initial_prediction} ({initial_confidence_str}) → "
+                            f"Secondary Deep Analysis: {final_classification} "
+                            f"(Risk: {risk_level}, Score: {risk_score:.2f})"),
                 prediction_type=final_classification,
                 confidence=f"Initial: {initial_confidence_str}, Risk: {risk_level}")
+        else:
+            notices.append(('danger', 'The Secondary Deep Analysis result could not be saved to the scan '
+                                      'database; the scan is marked as failed. The Primary Analysis '
+                                      'prediction was preserved.'))
 
         context.update({
             'is_confident': False,
@@ -713,27 +776,84 @@ def predict(request):
             'evidence_summary': analysis_result.get('evidence_summary', ''),
             'threat_indicators': analysis_result.get('threat_indicators', []),
             'mongo_ref': analysis_result.get('mongo_document_reference'),
-            'forensic_status': analysis_result.get('forensic_status'),
+            'forensic_status': forensic_status,
+            'investigation_complete': investigation_complete,
+            'incomplete_reasons': incomplete_reasons,
+            'collector_timings': analysis_result.get('collector_timings', {}),
+            'secondary_seconds': f"{secondary_seconds:.2f}",
             'corroboration': analysis_result.get('corroboration', {}),
             'module_statuses': analysis_result.get('module_statuses', {}),
             'evidence_breakdown': analysis_result.get('evidence_breakdown', {}),
             'ai_display': analysis_result.get('ai_display', {}),
             'visual_snapshot': visual_snapshot,
             'threat_intel_display': analysis_result.get('threat_intel_display', {}),
-            'prediction': prediction_result,
+            'prediction': (f"Secondary Deep Analysis Result: {final_classification} "
+                           f"(Risk: {risk_level}, Score: {risk_score:.2f})"),
             'prediction_type': final_classification,
             'confidence': f"Initial: {initial_confidence_str} (Below {threshold * 100:.0f}% threshold)",
+            'notices': notices,
         })
-        return render(request, 'predict.html', context)
+        return context, 200
 
     except Exception as exc:
         logger.error("[PREDICT] unexpected failure: %s", type(exc).__name__)
         if scan is not None:
             FallbackIntegrationService.mark_scan_failed(scan.id, f"Unexpected failure: {type(exc).__name__}", db=alias)
-        messages.error(request, _GENERIC_ERROR)
-        response = render(request, 'predict.html', {'error': 'Scan failed'})
-        response.status_code = 500
-        return response
+        return {'error': 'The analysis could not be completed because of an internal error. '
+                         'Please try again.'}, 500
+
+
+def predict(request):
+    if request.method != 'POST':
+        return _render_predict(request)
+
+    user = request.user
+    if not user.is_authenticated:
+        messages.error(request, 'You must be logged in to make predictions')
+        return HttpResponseRedirect('/login')
+
+    url = request.POST.get('url', '').strip()
+    error = _validate_submitted_url(url)
+    if error:
+        messages.error(request, error)
+        return _render_predict(request, {'url': url[:URL_MAX_LENGTH]}, status=400)
+
+    # Idempotency: each rendered form carries a one-time token. The first POST with a
+    # token claims it atomically (cache.add; with CACHE_BACKEND=database the claim is
+    # a row in the shared cache table, so it holds across gunicorn workers). Repeats
+    # (double click, Enter + click, browser retry of a dropped connection, refresh)
+    # replay that result instead of creating another Scan. Scoped per user.
+    from django.core.cache import cache
+    token = (request.POST.get('submission_token') or '').strip().lower()
+    claim_key = result_key = None
+    if _SUBMISSION_TOKEN_RE.match(token):
+        claim_key = f"predict:claim:{user.id}:{token}"
+        result_key = f"predict:result:{user.id}:{token}"
+        if not cache.add(claim_key, '1', PREDICT_RESULT_TTL_SECONDS):
+            logger.info("[PREDICT] duplicate submission suppressed (user id %s)", user.id)
+            ctx, status = _await_original_submission(result_key)
+            return _render_predict(request, ctx, status=status)
+
+    from User.security import ratelimit
+    allowed, retry_after = ratelimit.hit('scan', f"user:{user.id}")
+    if not allowed:
+        if claim_key:
+            cache.delete(claim_key)  # a rate-limited attempt may be retried with the same form
+        return _too_many_requests(request, 'predict.html',
+                                  'Scan rate limit reached. Please wait before submitting more URLs.',
+                                  retry_after, {'submission_token': _new_submission_token()})
+
+    if not ML_AVAILABLE:
+        # Truthful status: no fabricated "Safe" result when the ML engine is missing.
+        logger.error("[PREDICT] ML dependencies unavailable; scan not performed")
+        context, status = {'url': url, 'error': 'The Primary Analysis (machine-learning) engine is '
+                                                'unavailable on this server. No classification was '
+                                                'produced.'}, 503
+    else:
+        context, status = _run_prediction(request, url, user)
+    if result_key:
+        cache.set(result_key, {'context': context, 'status': status}, PREDICT_RESULT_TTL_SECONDS)
+    return _render_predict(request, context, status=status)
 
 
 def _threat_intel_badges(evidence_doc):

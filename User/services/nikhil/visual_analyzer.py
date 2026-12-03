@@ -41,6 +41,7 @@ class VisualAnalyzer:
 
     NAVIGATION_TIMEOUT_MS = 8000   # 8 seconds
     TOTAL_TIMEOUT_MS = 12000       # 12 seconds
+    LAUNCH_TIMEOUT_MS = 10000      # Chromium start-up (Playwright default is 30 s)
     MAX_SUBRESOURCES = 40
     MAX_RESOURCE_BYTES = 2 * 1024 * 1024
     BLACKHOLE_PROXY = 'http://127.0.0.1:9'
@@ -162,6 +163,7 @@ class VisualAnalyzer:
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=list(cls.BROWSER_ARGS),
+                                            timeout=cls.LAUNCH_TIMEOUT_MS,
                                             proxy={"server": cls.BLACKHOLE_PROXY, "bypass": "<-loopback>"})
                 context = browser.new_context(
                     viewport={"width": 1280, "height": 800},

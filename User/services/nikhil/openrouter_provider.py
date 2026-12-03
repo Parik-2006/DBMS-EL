@@ -70,7 +70,7 @@ class OpenRouterProvider(AIProviderBase):
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "HTTP-Referer": "https://pari-nikhil-security.local",
-                "X-Title": "PARI-Nikhil URL Security Scanner"
+                "X-Title": "MaliciousBot URL Security Scanner"
             }
 
             system_prompt = self._build_system_prompt()

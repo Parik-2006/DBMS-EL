@@ -69,7 +69,7 @@ class URLhausProvider:
 
         headers = {
             "Auth-Key": self.api_key.strip(),
-            "User-Agent": "Nikhil-Fallback/1.0"
+            "User-Agent": "MaliciousBot-SecondaryAnalysis/1.0"
         }
         data = {"url": target_url}
 
@@ -85,7 +85,7 @@ class URLhausProvider:
             return res
 
         except requests.exceptions.Timeout:
-            logger.warning(f"URLhaus URL request timed out ({self.timeout}s) for '{target_url}'")
+            logger.warning("URLhaus URL request timed out (%ss)", self.timeout)
             res = self._format_result("TIMEOUT", target_url, f"URLhaus request timed out after {self.timeout}s")
             self._query_cache[cache_key] = res
             return res
@@ -131,7 +131,7 @@ class URLhausProvider:
 
         headers = {
             "Auth-Key": self.api_key.strip(),
-            "User-Agent": "Nikhil-Fallback/1.0"
+            "User-Agent": "MaliciousBot-SecondaryAnalysis/1.0"
         }
         data = {"host": host}
 

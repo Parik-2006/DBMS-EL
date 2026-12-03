@@ -22,6 +22,15 @@ Durability
 When MongoDB is not configured/unreachable the document is kept only in a
 bounded, tenant-keyed, per-process cache and the reference starts with
 ``local-cache:`` -- callers must record this as CACHE_ONLY, never as stored.
+
+Connection handling
+-------------------
+One shared ``MongoClient`` per URI per process. For ``mongodb+srv://`` URIs the
+constructor performs a blocking DNS SRV lookup, so after a failure the URI is
+put on exponential back-off (30 s doubling to 300 s): repository construction
+then returns immediately and one investigation never retries a connection that
+just failed. Operation errors meaning "server unreachable" also trigger
+back-off. Timeouts are bounded; TLS certificate verification is never disabled.
 """
 
 import copy
@@ -32,22 +41,58 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-from User.security.redaction import redact_document
+from User.security.redaction import redact_document, safe_exception_message
 from User.security.tenancy import is_valid_tenant_id
 
 try:  # pragma: no cover - import guard for environments without pymongo
     import pymongo
-    from pymongo.errors import PyMongoError
+    from pymongo.errors import (
+        PyMongoError, ConnectionFailure, ServerSelectionTimeoutError, ConfigurationError,
+        NetworkTimeout, AutoReconnect,
+    )
+    _UNREACHABLE_ERRORS = (ConnectionFailure, ServerSelectionTimeoutError, ConfigurationError,
+                           NetworkTimeout, AutoReconnect)
 except ImportError:  # pragma: no cover
     pymongo = None
 
     class PyMongoError(Exception):
         pass
 
+    _UNREACHABLE_ERRORS = (PyMongoError,)
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
 LOCAL_CACHE_PREFIX = 'local-cache:'
+
+FORENSIC_STORED = 'STORED'
+FORENSIC_CACHE_ONLY = 'CACHE_ONLY'
+FORENSIC_NOT_CONFIGURED = 'NOT_CONFIGURED'
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _client_kwargs():
+    """Bounded per-attempt timeouts (back-off bounds the number of attempts)."""
+    kwargs = {
+        'serverSelectionTimeoutMS': _env_int('MONGODB_SERVER_SELECTION_TIMEOUT_MS', 4000),
+        'connectTimeoutMS': _env_int('MONGODB_CONNECT_TIMEOUT_MS', 4000),
+        'socketTimeoutMS': _env_int('MONGODB_SOCKET_TIMEOUT_MS', 5000),
+        'retryWrites': True,
+        'retryReads': True,
+        'appname': 'MaliciousBot',
+    }
+    try:
+        import certifi
+        kwargs['tlsCAFile'] = certifi.where()
+    except ImportError:
+        pass
+    return kwargs
 
 INDEX_SPECS = (
     {
@@ -111,37 +156,82 @@ class TenantScopedCache:
 
 _client_lock = threading.Lock()
 _clients = {}            # uri -> MongoClient
-_client_failures = {}    # uri -> monotonic timestamp of last failure
-_FAILURE_BACKOFF_SECONDS = 60
+_client_failures = {}    # uri -> {'at': monotonic, 'count': int, 'error': str}
+_BACKOFF_BASE_SECONDS = _env_int('MONGODB_FAILURE_BACKOFF_SECONDS', 30)
+_BACKOFF_MAX_SECONDS = _env_int('MONGODB_FAILURE_BACKOFF_MAX_SECONDS', 300)
+
+
+def _backoff_for(count):
+    return min(_BACKOFF_MAX_SECONDS, _BACKOFF_BASE_SECONDS * (2 ** max(0, count - 1)))
+
+
+def _record_failure_locked(uri, exc):
+    prev = _client_failures.get(uri) or {'count': 0}
+    _client_failures[uri] = {'at': time.monotonic(), 'count': prev['count'] + 1, 'error': type(exc).__name__}
 
 
 def _get_shared_client(uri):
-    """Create (once) and reuse a MongoClient per URI; back off after failures."""
+    """Create (once) and reuse a MongoClient per URI; back off after failures.
+
+    Returns None immediately while the URI is inside its back-off window.
+    """
     if pymongo is None or not uri:
         return None
     with _client_lock:
         client = _clients.get(uri)
         if client is not None:
             return client
-        failed_at = _client_failures.get(uri)
-        if failed_at and time.monotonic() - failed_at < _FAILURE_BACKOFF_SECONDS:
+        failure = _client_failures.get(uri)
+        if failure and time.monotonic() - failure['at'] < _backoff_for(failure['count']):
             return None
-        kwargs = {'serverSelectionTimeoutMS': 4000, 'connectTimeoutMS': 4000, 'socketTimeoutMS': 4000}
+        started = time.perf_counter()
+        client = None
         try:
-            import certifi
-            kwargs['tlsCAFile'] = certifi.where()
-        except ImportError:
-            pass
-        try:
-            client = pymongo.MongoClient(uri, **kwargs)
+            client = pymongo.MongoClient(uri, **_client_kwargs())  # SRV lookup happens here
             client.admin.command('ping')  # once per process, not per repository use
         except Exception as exc:
-            logger.warning("MongoDB unavailable: %s", type(exc).__name__)
-            _client_failures[uri] = time.monotonic()
+            _record_failure_locked(uri, exc)
+            logger.warning("MongoDB unavailable (%s after %.2fs); forensic evidence will be cache-only; "
+                           "next connection attempt in %ss", safe_exception_message(exc, limit=160),
+                           time.perf_counter() - started, _backoff_for(_client_failures[uri]['count']))
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
             return None
         _clients[uri] = client
         _client_failures.pop(uri, None)
+        logger.info("MongoDB connected in %.2fs", time.perf_counter() - started)
         return client
+
+
+def _mark_unreachable(uri, exc):
+    """An operation failed because the server is unreachable: drop the client and back off."""
+    with _client_lock:
+        client = _clients.pop(uri, None)
+        _record_failure_locked(uri, exc)
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def connection_status():
+    """Non-sensitive MongoDB status for health/status endpoints and the UI."""
+    uri = os.environ.get('MONGODB_URI')
+    if not uri:
+        return {'configured': False, 'available': False}
+    with _client_lock:
+        if uri in _clients:
+            return {'configured': True, 'available': True}
+        failure = _client_failures.get(uri)
+    if not failure:
+        return {'configured': True, 'available': None}  # not attempted yet in this process
+    retry_in = max(0, int(_backoff_for(failure['count']) - (time.monotonic() - failure['at'])))
+    return {'configured': True, 'available': False, 'last_error': failure['error'],
+            'consecutive_failures': failure['count'], 'retry_in_seconds': retry_in}
 
 
 def reset_shared_clients():
@@ -166,6 +256,7 @@ class MongoDBRepository:
         self.db_name = os.environ.get('MONGODB_DATABASE', 'nikhil_db')
         self.collection_name = os.environ.get('MONGODB_COLLECTION', 'deep_analysis_cases')
         self.last_store_durable = False
+        self.last_error = None
         self.client = None
         self.collection = collection
         if self.collection is None and self.uri:
@@ -175,6 +266,23 @@ class MongoDBRepository:
 
     def is_available(self):
         return self.collection is not None
+
+    def is_configured(self):
+        return bool(self.uri) or self.collection is not None
+
+    def forensic_status(self):
+        """Outcome of the most recent store_evidence call."""
+        if self.last_store_durable:
+            return FORENSIC_STORED
+        return FORENSIC_CACHE_ONLY if self.is_configured() else FORENSIC_NOT_CONFIGURED
+
+    def _handle_operation_error(self, exc, action, scan_id):
+        self.last_error = type(exc).__name__
+        if isinstance(exc, _UNREACHABLE_ERRORS) and self.uri and self.client is not None:
+            _mark_unreachable(self.uri, exc)
+            self.client = None
+            self.collection = None
+        logger.warning("MongoDB evidence %s failed for scan %s: %s", action, scan_id, type(exc).__name__)
 
     @staticmethod
     def _require_identity(tenant_id, scan_id):
@@ -228,7 +336,7 @@ class MongoDBRepository:
             self.last_store_durable = True
             return ref
         except PyMongoError as exc:
-            logger.error("MongoDB evidence write failed for scan %s: %s", scan_id, type(exc).__name__)
+            self._handle_operation_error(exc, 'write', scan_id)
             return local_ref
 
     def get_evidence(self, scan_id, tenant_id=None):
@@ -243,7 +351,7 @@ class MongoDBRepository:
                         doc['_id'] = str(doc['_id'])
                     return doc
             except PyMongoError as exc:
-                logger.warning("MongoDB evidence read failed for scan %s: %s", scan_id, type(exc).__name__)
+                self._handle_operation_error(exc, 'read', scan_id)
         return self._fallback_cache.get(tenant_id, scan_id)
 
     def exists(self, scan_id, tenant_id):
@@ -252,7 +360,8 @@ class MongoDBRepository:
             return False
         try:
             return self.collection.count_documents({'tenant_id': tenant_id, 'scan_id': scan_id}, limit=1) > 0
-        except PyMongoError:
+        except PyMongoError as exc:
+            self._handle_operation_error(exc, 'exists-check', scan_id)
             return False
 
     def delete_evidence(self, scan_id, tenant_id=None):

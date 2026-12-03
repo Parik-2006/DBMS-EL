@@ -2,7 +2,7 @@
 Isolated test settings.
 
 Usage:
-    python manage.py test User --settings=MaliciousBot.settings_test
+    python manage.py test User regression_tests --settings=MaliciousBot.settings_test
 
 * Every database alias is a local SQLite database created by the test runner
   (core 'default', 'guest_db' and two tenant aliases 'user_1' / 'user_2' used to
@@ -17,6 +17,10 @@ for _name in ('MONGODB_URI', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'THREATFOX_
               'URLHAUS_API_KEY', 'ABUSEIPDB_API_KEY', 'FALLBACK_SERVICE_TOKEN', 'RENDER', 'PRODUCTION'):
     os.environ.pop(_name, None)
 os.environ.setdefault('MYSQL_HOST', 'localhost')
+# AI providers and external threat intelligence are disabled outright: tests use
+# mocks/fixtures and must never reach a real provider or website.
+for _name in ('AI_ENABLED', 'GEMINI_ENABLED', 'OPENROUTER_ENABLED', 'THREAT_INTEL_ENABLED'):
+    os.environ[_name] = 'false'
 
 from MaliciousBot.settings import *  # noqa: E402,F401,F403
 

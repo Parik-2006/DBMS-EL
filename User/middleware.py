@@ -4,7 +4,7 @@ from User.security.tenancy import tenant_id_for_alias
 # Diagnostic endpoints must stay cheap: Render polls them continuously, and
 # provisioning a database issues CREATE DATABASE / GRANT against the MySQL
 # server. These paths never read application tables, so they skip provisioning.
-NO_PROVISIONING_PATHS = frozenset({'/health', '/status'})
+NO_PROVISIONING_PATHS = frozenset({'/health', '/status', '/favicon.ico'})
 
 class UserDatabaseMiddleware:
     """

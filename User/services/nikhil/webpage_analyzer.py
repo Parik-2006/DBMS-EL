@@ -25,7 +25,9 @@ class WebpageAnalyzer:
     MAX_CONTENT_SIZE = 1024 * 1024  # 1MB
     TIMEOUT = (3.0, 5.0)  # (connect timeout, read timeout)
     MAX_REDIRECTS = 3
-    TOTAL_TIMEOUT = 15.0  # overall wall-clock budget for the fetch (all hops)
+    # Overall wall-clock limit for the fetch (all hops + body). A server trickling
+    # bytes is cut off here; header/redirect evidence is kept and status is TIMEOUT.
+    MAX_FETCH_SECONDS = 8.0
     
     USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 (Compatible; PhishScan/1.0)"
 
@@ -81,7 +83,7 @@ class WebpageAnalyzer:
                 target_url, method='GET', headers=headers,
                 max_bytes=cls.MAX_CONTENT_SIZE, max_redirects=cls.MAX_REDIRECTS,
                 connect_timeout=cls.TIMEOUT[0], read_timeout=cls.TIMEOUT[1],
-                total_timeout=cls.TOTAL_TIMEOUT,
+                total_timeout=cls.MAX_FETCH_SECONDS,
             )
         except outbound.OutboundBlocked as blocked:
             if blocked.reason == 'too_many_redirects':
@@ -140,7 +142,11 @@ class WebpageAnalyzer:
             evidence["error"] = f"Content exceeds size limit: {content_length} bytes"
             return evidence
 
-        if response.truncated:
+        if response.timed_out:
+            evidence["findings"].append(
+                f"Response body incomplete: not received within {cls.MAX_FETCH_SECONDS:.0f}s "
+                f"({len(response.body)} bytes read)")
+        elif response.truncated:
             evidence["findings"].append("Response truncated at 1MB limit")
 
         encoding = 'utf-8'
@@ -153,7 +159,13 @@ class WebpageAnalyzer:
             html_text = response.body.decode('utf-8', errors='replace')
 
         cls._parse_html_content(html_text, evidence, base_url=response.url)
-        evidence["status"] = "SUCCESS"
+        if response.timed_out:
+            # Partial content is kept as evidence, but the collection is incomplete.
+            evidence["status"] = "TIMEOUT"
+            evidence["error"] = (f"Response body not received within {cls.MAX_FETCH_SECONDS:.0f}s "
+                                 f"({len(response.body)} bytes read)")
+        else:
+            evidence["status"] = "SUCCESS"
         return evidence
 
     @classmethod

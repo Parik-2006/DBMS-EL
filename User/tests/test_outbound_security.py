@@ -20,6 +20,11 @@ class _FakeResp:
     def stream(self, n):
         yield self._body
 
+    def read1(self, amt=None, decode_content=None):
+        # urllib3 HTTPResponse.read1: returns what is available, b'' at EOF.
+        body, self._body = self._body, b''
+        return body
+
     def release_conn(self):
         pass
 

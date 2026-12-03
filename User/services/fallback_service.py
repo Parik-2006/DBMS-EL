@@ -180,10 +180,17 @@ class FallbackIntegrationService:
             return {'success': False, 'scan_id': scan_id,
                     'message': 'Fallback persistence failed; changes rolled back', 'errors': [reason]}
 
+        # 'success' means the SQL classification records were committed. Forensic
+        # evidence persistence (MongoDB) is a separate system, reported separately
+        # and never implied by success.
+        forensic_status = result_data.get('forensic_status') or 'UNKNOWN'
         return {
             'success': True,
             'scan_id': scan_id,
-            'message': f'Scan {scan_id} completed. Final classification: {final_classification} (Risk: {risk_score:.2f})',
+            'classification_persisted': True,
+            'forensic_status': forensic_status,
+            'message': (f'Scan {scan_id} completed. Final classification: {final_classification} '
+                        f'(Risk: {risk_score:.2f}); forensic evidence: {forensic_status}'),
             'errors': None,
         }
 
@@ -373,6 +380,7 @@ class FallbackIntegrationService:
         evidence_data = result_data.get('evidence_data')
         if not evidence_data and tenant_id:
             try:
+                # Shared, backed-off client: never close it here.
                 evidence_data = MongoDBRepository().get_evidence(scan.id, tenant_id=tenant_id)
             except Exception as e:
                 logger.debug("Could not retrieve evidence from MongoDB for scan %s: %s", scan.id, e)
@@ -688,6 +696,7 @@ class FallbackIntegrationService:
         db = FallbackIntegrationService.resolve_alias(db)
         if not ai_data and tenant_id:
             try:
+                # Shared, backed-off client: never close it here.
                 mongo_doc = MongoDBRepository().get_evidence(scan.id, tenant_id=tenant_id)
                 if mongo_doc and 'ai_analysis' in mongo_doc:
                     ai_data = mongo_doc.get('ai_analysis')

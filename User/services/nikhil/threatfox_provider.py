@@ -101,7 +101,7 @@ class ThreatFoxProvider:
 
         headers = {
             "Auth-Key": self.api_key.strip(),
-            "User-Agent": "Nikhil-Fallback/1.0",
+            "User-Agent": "MaliciousBot-SecondaryAnalysis/1.0",
             "Content-Type": "application/json"
         }
         payload = {

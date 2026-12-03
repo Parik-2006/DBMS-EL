@@ -28,6 +28,13 @@ class NetworkAnalyzer:
     DNS_TIMEOUT = 3.0  # seconds
     HTTP_TIMEOUT = 4.0  # seconds
     SSL_TIMEOUT = 3.0  # seconds
+    REVERSE_DNS_TIMEOUT = 2.0  # seconds (PTR is enrichment only)
+
+    # NOTE: socket.setdefaulttimeout() must never be used in collectors. It is
+    # process-global: every socket created by any thread (including connections
+    # accepted by the Django dev server) inherits it, and concurrent analyses can
+    # leave it set permanently (observed: TimeoutError / Broken pipe on keep-alive
+    # connections). Every lookup and connection here carries its own timeout.
 
     @classmethod
     def analyze_network(cls, url):
@@ -72,6 +79,9 @@ class NetworkAnalyzer:
         except outbound.OutboundError as err:
             evidence["status"] = "FAILED"
             evidence["ip_resolution"]["error"] = err.reason
+            if err.reason == 'dns_timeout':
+                # Resolver failure (infrastructure), unlike NXDOMAIN which is evidence about the site.
+                evidence["ip_resolution"]["timed_out"] = True
             evidence["error"] = f"DNS resolution failed: {err.reason}"
             evidence["network_findings"].append(f"DNS Resolution failed for {norm.hostname}")
             return evidence
@@ -84,7 +94,7 @@ class NetworkAnalyzer:
         # Reverse DNS (query goes to the resolver, not to the target)
         try:
             fut = _rdns_pool.submit(socket.gethostbyaddr, target.addresses[0])
-            evidence["ip_resolution"]["reverse_dns"] = fut.result(timeout=cls.DNS_TIMEOUT)[0]
+            evidence["ip_resolution"]["reverse_dns"] = fut.result(timeout=cls.REVERSE_DNS_TIMEOUT)[0]
         except Exception:
             evidence["ip_resolution"]["reverse_dns"] = None
 

@@ -454,7 +454,7 @@ class HistoricalIntelligenceService:
                 result["summary"] = "; ".join(summary_parts)[:500]
 
         except Exception as e:
-            logger.warning(f"Error executing HistoricalIntelligenceService lookup for {url}: {e}")
+            logger.warning("HistoricalIntelligenceService lookup failed: %s", type(e).__name__)
             result["status"] = "ERROR"
             result["error"] = str(e)
             result["summary"] = f"Historical lookup error: {e}"[:500]
