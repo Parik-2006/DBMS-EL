@@ -214,4 +214,18 @@ Final commit hashes are recorded in the closing report of this task after the pu
 `master`, `parik`, `nikhil`, the `backup/*` refs and the `phase1-complete` tag are preserved.
 
 ## 12. Application on localhost and final synchronization
-(filled in after the push; see below)
+
+* Code commit `fb1f32a` is on `main`, `branch1`, `branch2` and `fix/investigation-reliability` on GitHub
+  (fast-forward pushes, verified with `git ls-remote`); this report section is added by the following docs commit.
+* DBMS copy: `main` checked out, local `branch1`, `branch2`, `fix/investigation-reliability` and
+  `fix/final-stabilization` fast-forwarded; `.env`, backups, `backup/*` refs and the `phase1-complete` tag preserved.
+* AIML copy: `branch1` fast-forwarded on a clean tree; local `main` and `branch2` updated; `.env` and the untracked
+  `CODEBASE_ANALYSIS.md` preserved.
+* **Running application:** the user's development server from the AIML copy (`127.0.0.1:8000`) auto-reloaded onto
+  `fb1f32a` at 14:40. Verified over HTTP: `/`, `/login`, `/register`, `/predict`, `/adminlogin`, `/status`, `/health`
+  and `/static/css/style.css` return 200; `/data` → `/login` and `/adminhome` → `/adminlogin` when anonymous;
+  `/status` reports `operational` with database `OK`. A separate server from the DBMS copy was not started because
+  port 8000 is in use by that server (starting it needs that one stopped first).
+* Scratch databases removed: `mbtest_core`, `mbtest_guest`, `mbtest_user_000001`, `mbtest_user_000002`,
+  `mbtest_user_000005`, `mbtest_user_000082` (all created by the test runs). Remaining: the five `maliciousbot_*`
+  databases. The temporary MySQL option file was deleted.
