@@ -50,9 +50,32 @@ class ThreatIntelService:
         self.abuseipdb = abuseipdb or AbuseIPDBProvider()
         self.trusted_domains = trusted_domains or TrustedDomainService()
 
+    # Shared wall-clock budget for all external provider calls of one investigation
+    # (retries included); below the orchestrator's threat-intelligence limit (20 s).
+    PROVIDER_BUDGET_SECONDS = 16.0
+
+    @staticmethod
+    def urlhaus_query_variants(url):
+        """Exact-URL query terms for URLhaus: the URL itself, or both scheme forms."""
+        raw = (url or '').strip()
+        from User.services.domain_normalization import _SCHEME_RE
+        if _SCHEME_RE.match(raw):
+            return [raw]
+        return ['http://' + raw, 'https://' + raw]
+
     @class_or_instance_method
     def analyze_threat_intel(self, url: str, domain: str = None, ip: str = None, scan_id: int = None,
                              db_alias: str = None, external_lookups: bool = True) -> dict:
+        from User.services.nikhil import provider_http
+        with provider_http.provider_deadline(self.PROVIDER_BUDGET_SECONDS):
+            evidence = self._analyze_threat_intel(url, domain=domain, ip=ip, scan_id=scan_id,
+                                                  db_alias=db_alias, external_lookups=external_lookups)
+            if isinstance(evidence, dict):
+                evidence["provider_attempts"] = provider_http.attempt_log()
+        return evidence
+
+    def _analyze_threat_intel(self, url: str, domain: str = None, ip: str = None, scan_id: int = None,
+                              db_alias: str = None, external_lookups: bool = True) -> dict:
         """
         Execute deterministic, targeted threat intelligence correlation.
 
@@ -257,7 +280,26 @@ class ThreatIntelService:
             # Keep the exact URL query and host aggregate separate. A host query
             # can list different paths from the submitted URL, so it must never
             # be represented as an exact URL match.
-            exact_url_result = dict(self.urlhaus.lookup_url(url))
+            # URLhaus stores full URLs and rejects scheme-less input (query_status
+            # invalid_url -- the cause of the URLhaus ERROR in scans 124-126). For
+            # scheme-less input both scheme forms are queried; each variant's
+            # result is kept for provenance and only an exact record match counts.
+            variants = self.urlhaus_query_variants(url)
+            variant_results = [dict(self.urlhaus.lookup_url(v)) for v in variants]
+            matched = next((r for r in variant_results if r.get("status") == "SUCCESS"), None)
+            no_match = [r for r in variant_results if r.get("status") == "NO_MATCH"]
+            if matched is not None:
+                exact_url_result = matched
+            elif len(no_match) == len(variant_results):
+                exact_url_result = dict(no_match[0])
+            else:
+                failed = next(r for r in variant_results if r.get("status") not in ("SUCCESS", "NO_MATCH"))
+                exact_url_result = dict(failed)
+            if len(variants) > 1:
+                exact_url_result["query_variants"] = [
+                    {"query_term": v, "status": r.get("status"), "query_status": r.get("query_status")}
+                    for v, r in zip(variants, variant_results)]
+            variant_identities = {URLhausProvider._url_identity(v) for v in variants} - {None}
             uh_result = dict(exact_url_result)
             host_query_result = None
             uh_status = exact_url_result.get("status", "ERROR")
@@ -267,7 +309,7 @@ class ThreatIntelService:
                 if host_query_result.get("status") == "SUCCESS":
                     matching_record = next((record for record in host_query_result.get("urls", [])
                                             if URLhausProvider._url_identity(record.get("url"))
-                                            == URLhausProvider._url_identity(url)), None)
+                                            in variant_identities), None)
                     if matching_record:
                         uh_result = {
                             **host_query_result,

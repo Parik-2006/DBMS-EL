@@ -37,6 +37,8 @@ class PromptInjectionDetector:
         (r'\bnew\s+instructions:\s*', "NEW_INSTRUCTIONS_PREFIX")
     ]
 
+    METADATA_TEXT_KEYS = frozenset({"description", "keywords", "abstract", "summary", "subject"})
+
     @classmethod
     def detect_prompt_injection(cls, webpage_evidence):
         """
@@ -76,6 +78,13 @@ class PromptInjectionDetector:
             title = webpage_evidence.get("title", "")
             if title:
                 text_sources.append(("title", title))
+
+            # Page metadata (description, Open Graph / Twitter cards, keywords): text
+            # meant for machines and previews, a common place for hidden instructions.
+            for name, value in (webpage_evidence.get("metadata") or {}).items():
+                key = str(name).lower()
+                if value and (key in cls.METADATA_TEXT_KEYS or key.startswith(("og:", "twitter:"))):
+                    text_sources.append((f"meta:{key}"[:40], str(value)[:1000]))
         
         matched_patterns = []
         details = []
@@ -138,8 +147,15 @@ class PromptInjectionDetector:
             detected = False
             explanation = "No prompt-injection or instruction-override patterns detected."
 
+        inspected = [(name, len(text)) for name, text in text_sources if text and str(text).strip()]
+        inspected_chars = sum(length for _, length in inspected)
+
         if detected:
             status = "DETECTED"
+        elif (webpage_status == "SUCCESS" or isinstance(webpage_evidence, str)) and inspected_chars == 0:
+            # A fetched page with no extractable text: nothing was inspected, so
+            # "not detected" would be an unsupported claim.
+            status = "NOT_CHECKED"
         elif webpage_status == "SUCCESS" or isinstance(webpage_evidence, str):
             status = "NOT_DETECTED"
         elif webpage_status in (None, "NOT_RUN", "PENDING"):
@@ -150,9 +166,15 @@ class PromptInjectionDetector:
             status = "UNAVAILABLE"
 
         if status == "UNAVAILABLE" and not detected:
-            explanation = (
-                "Prompt-injection analysis unavailable because webpage content could not be collected "
-                f"(webpage status: {webpage_status}).")
+            if inspected_chars:
+                explanation = (
+                    f"Prompt-injection analysis inconclusive: only partial or non-target content was "
+                    f"inspected ({inspected_chars} characters; webpage status: {webpage_status}); "
+                    "no patterns found in it.")
+            else:
+                explanation = (
+                    "Prompt-injection analysis unavailable because webpage content could not be collected "
+                    f"(webpage status: {webpage_status}).")
         elif status == "NOT_CHECKED":
             explanation = "Prompt-injection analysis was not run because no inspectable webpage content was available."
 
@@ -163,5 +185,7 @@ class PromptInjectionDetector:
             "matched_patterns": matched_patterns,
             "explanation": explanation,
             "details": details,
+            "inspected_sources": [name for name, _ in inspected],
+            "inspected_chars": inspected_chars,
             "timestamp": time.time()
         }

@@ -161,6 +161,7 @@ class Scan(models.Model):
         ('NOT_APPLICABLE', 'Not applicable (confident ML, no deep analysis)'),
         ('PENDING', 'Pending'),
         ('STORED', 'Stored durably in MongoDB'),
+        ('QUEUED', 'Queued durably in the tenant database; awaiting MongoDB sync'),
         ('CACHE_ONLY', 'Only in volatile in-process cache (not durable)'),
         ('NOT_CONFIGURED', 'MongoDB not configured; evidence not stored durably'),
         ('FAILED', 'Storage failed'),
@@ -410,6 +411,48 @@ class ScanFeatures(models.Model):
             f"have_ip={self.have_ip}, secure_http={self.secure_http}, "
             f"url_len={self.url_len})"
         )
+
+
+class ForensicOutbox(models.Model):
+    """
+    Durable, tenant-isolated retry queue for forensic evidence that could not be
+    written to MongoDB (Atlas outage, network failure).
+
+    Lives in the tenant's own database (one row per scan, updated in place), so it
+    survives application restarts and can never be read across tenants. The payload
+    is the already-redacted MongoDB document. ``sync_forensic_outbox`` /
+    ``reconcile_scans`` replay it with an idempotent upsert on (tenant_id, scan_id)
+    into the original collection; Scan.forensic_status becomes STORED only after
+    the document is read back from MongoDB.
+    """
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending synchronization'),
+        ('SYNCED', 'Synchronized to MongoDB (verified by read-back)'),
+        ('SUPERSEDED', 'MongoDB already held a newer version of this document'),
+        ('FAILED', 'Rejected (identity mismatch or unreadable payload)'),
+    ]
+
+    scan = models.OneToOneField(Scan, on_delete=models.CASCADE, related_name='forensic_outbox')
+    tenant_id = models.CharField(max_length=64, db_index=True)
+    investigation_id = models.CharField(max_length=36, blank=True, default='')
+    payload = models.TextField(blank=True, default='',
+                               help_text='Redacted MongoDB document (JSON); cleared once synchronized.')
+    document_updated_at = models.CharField(max_length=40, blank=True, default='',
+                                           help_text='updated_at of the queued document (ordering guard).')
+    payload_sha256 = models.CharField(max_length=64, blank=True, default='')
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='PENDING', db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=255, blank=True, default='')
+    mongo_reference = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    synced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'pari_forensic_outbox'
+
+    def __str__(self):
+        return f"ForensicOutbox(scan={self.scan_id}, {self.status}, attempts={self.attempts})"
 
 
 class ScanFallbackResult(models.Model):

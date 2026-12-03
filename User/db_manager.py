@@ -229,6 +229,7 @@ def get_user_database_models():
         ('User', 'ScanAIEvidence'),
         ('User', 'ScanFinalDecision'),
         ('User', 'ScanIndicator'),
+        ('User', 'ForensicOutbox'),
     ]
     return [apps.get_model(app_label, model_name) for app_label, model_name in ordered_labels]
 

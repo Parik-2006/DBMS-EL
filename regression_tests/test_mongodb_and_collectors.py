@@ -469,7 +469,9 @@ class OrchestratorTests(SimpleTestCase):
         self.assertEqual(evidence['network']['status'], 'SUCCESS')
         self.assertEqual(evidence['threat_intelligence']['status'], 'SUCCESS')
         self.assertFalse(evidence['investigation']['complete'])
-        self.assertIn('webpage: TIMEOUT', evidence['investigation']['incomplete_reasons'])
+        # Reasons now also say why (collector message); the status prefix is unchanged.
+        self.assertTrue(any(r.startswith('webpage: TIMEOUT') for r in evidence['investigation']['incomplete_reasons']),
+                        evidence['investigation']['incomplete_reasons'])
 
     def test_collector_limit_counts_from_submission_not_from_wait(self):
         # network (awaited first) takes 1 s; webpage hangs with a 0.5 s limit. Webpage must

@@ -5,6 +5,7 @@ Free-only threat intelligence for malware URL and host distribution lookup (abus
 import os
 import logging
 import requests
+from User.services.nikhil import provider_http
 from urllib.parse import urlparse
 from User.services.nikhil.free_only_guard import FreeOnlyGuard
 
@@ -76,8 +77,8 @@ class URLhausProvider:
         data = {"url": target_url}
 
         try:
-            response = requests.post(
-                URLHAUS_URL_ENDPOINT,
+            response = provider_http.request(
+                'POST', URLHAUS_URL_ENDPOINT, provider='URLhaus',
                 headers=headers,
                 data=data,
                 timeout=self.timeout
@@ -142,8 +143,8 @@ class URLhausProvider:
         data = {"host": host}
 
         try:
-            response = requests.post(
-                URLHAUS_HOST_ENDPOINT,
+            response = provider_http.request(
+                'POST', URLHAUS_HOST_ENDPOINT, provider='URLhaus',
                 headers=headers,
                 data=data,
                 timeout=self.timeout
@@ -185,7 +186,8 @@ class URLhausProvider:
             netloc = host
             if parsed.port is not None:
                 netloc += f":{parsed.port}"
-            return parsed.scheme.lower(), netloc, parsed.path, parsed.query
+            # An empty path and "/" address the same resource (RFC 3986 section 6.2.3).
+            return parsed.scheme.lower(), netloc, parsed.path or "/", parsed.query
         except (TypeError, ValueError):
             return None
 
@@ -290,6 +292,10 @@ class URLhausProvider:
 
         elif query_status in ("no_results", "not_found"):
             return self._format_result("NO_MATCH", query_term, "No matching malware record in URLhaus",
+                                       query_scope=query_scope, query_status=query_status)
+        elif query_status == "invalid_url":
+            return self._format_result("ERROR", query_term,
+                                       "URLhaus rejected the query term as an invalid URL (query_status=invalid_url)",
                                        query_scope=query_scope, query_status=query_status)
         elif query_status == "invalid_api_key":
             return self._format_result("AUTH_ERROR", query_term, "URLhaus returned invalid_api_key",

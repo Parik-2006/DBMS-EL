@@ -110,7 +110,11 @@ class PredictionViewTests(TenantTestCase):
             history = self.client.get('/data')
         html = response.content.decode()
         self.assertEqual(client_cls.call_count, 1)  # one attempt for the whole investigation (+ History)
-        self.assertEqual(Scan.objects.using('user_1').get().forensic_status, 'CACHE_ONLY')
+        # Evidence is now queued durably in the tenant database (survives restarts);
+        # still never reported as STORED.
+        self.assertEqual(Scan.objects.using('user_1').get().forensic_status, 'QUEUED')
+        from User.models import ForensicOutbox
+        self.assertEqual(ForensicOutbox.objects.using('user_1').get().status, 'PENDING')
         self.assertEqual(history.status_code, 200)
         self.assertIn('SECONDARY DEEP ANALYSIS', html)
         self.assertIn('could not be stored in MongoDB', html)

@@ -67,6 +67,22 @@ class NikhilService:
         guarded["corroboration"] = corroboration
         return guarded
     
+    OUTBOX_REPLAY_PER_SCAN = 3
+
+    @classmethod
+    def _replay_outbox(cls, db_alias, tenant_id, mongo_repo):
+        """MongoDB is reachable again: opportunistically replay a few queued
+        documents of this tenant (bounded; full replay: manage.py sync_forensic_outbox)."""
+        if not db_alias:
+            return
+        try:
+            from User.services.nikhil import forensic_outbox
+            summary = forensic_outbox.sync_pending(db_alias, repo=mongo_repo, limit=cls.OUTBOX_REPLAY_PER_SCAN)
+            if summary.get('stored') or summary.get('superseded'):
+                logger.info("Forensic outbox replay on %s: %s", db_alias, summary)
+        except Exception as exc:
+            logger.warning("Forensic outbox replay skipped: %s", type(exc).__name__)
+
     def analyze_uncertain_url(self, scan_data):
         """
         Perform deep evidence analysis and multi-family corroboration on an uncertain URL.
@@ -127,13 +143,24 @@ class NikhilService:
                 "evidence_summary": final_result.get("evidence_summary", ""),
                 "limitations": []
             }
+            from User.db_manager import get_current_db
+            outbox_alias = db_alias or get_current_db()
             mongo_repo = self._get_mongo_repo()
             ref = mongo_repo.store_evidence(evidence_data, tenant_id=tenant_id, investigation_id=investigation_id)
             forensic_status = mongo_repo.forensic_status()
             if mongo_repo.last_store_durable:
                 mongo_doc_id = ref
+                self._replay_outbox(outbox_alias, tenant_id, mongo_repo)
+            elif mongo_repo.is_configured() and outbox_alias and scan_id is not None:
+                # MongoDB is configured but did not accept the document: queue it
+                # durably in the tenant database instead of a volatile cache only.
+                from User.services.nikhil import forensic_outbox
+                if forensic_outbox.enqueue(outbox_alias, scan_id, tenant_id, investigation_id,
+                                           getattr(mongo_repo, 'last_document', None)):
+                    forensic_status = "QUEUED"
             evidence_data["forensic_storage"] = {"status": forensic_status,
-                                                 "durable": bool(mongo_repo.last_store_durable)}
+                                                 "durable": bool(mongo_repo.last_store_durable),
+                                                 "queued": forensic_status == "QUEUED"}
         except Exception as e:
             forensic_status = "FAILED"
             logger.warning("Failed to update forensic evidence with final classification: %s", type(e).__name__)
@@ -181,7 +208,11 @@ class NikhilService:
             "urlhaus": ti_sources.get("urlhaus", {}).get("status", "NOT_RUN"),
             "urlhaus_hits": ti_sources.get("urlhaus", {}).get("hits", 0),
             "abuseipdb": ti_sources.get("abuseipdb", {}).get("status", "NOT_RUN"),
-            "abuseipdb_score": ti_sources.get("abuseipdb", {}).get("abuse_confidence_score", 0),
+            # A score is shown only when AbuseIPDB actually answered; an unavailable
+            # lookup must never read as a verified 0% abuse result.
+            "abuseipdb_score": (ti_sources.get("abuseipdb", {}).get("abuse_confidence_score")
+                                if ti_sources.get("abuseipdb", {}).get("status") in ("SUCCESS", "NO_MATCH")
+                                else None),
             "local_sql_scans": ti_sources.get("local_sql", {}).get("previous_scans_count", 0),
             "local_sql_malicious": ti_sources.get("local_sql", {}).get("known_malicious_in_domain", 0),
             "trusted_domain": ti_sources.get("trusted_domain", {}).get("category") if ti_sources.get("trusted_domain", {}).get("is_known") else "Not Listed",

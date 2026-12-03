@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 class FinalClassifier:
 
+    # Maximum score URL features can add to one class. Below 3.5 (the corroborated
+    # threshold) and 4.0 (the single-family "Probable" threshold): URL evidence can
+    # raise risk and support other families, never decide alone.
+    URL_FAMILY_CAP = 3.0
+
     @classmethod
     def classify(cls, *args, **kwargs):
         """
@@ -120,65 +125,95 @@ class FinalClassifier:
                 f"Trusted TLD detected (+1.0 Benign)"
             )
 
-        # URL feature indicators
+        # URL feature indicators. All URL-only points go through one budget per class
+        # (URL_FAMILY_CAP): URL features are one evidence family, so however many
+        # of them fire they cannot by themselves reach a malicious verdict.
+        url_points = {"Phishing": 0.0, "Malware": 0.0}
+
+        def url_signal(cls_name, points, text, indicator=None):
+            url_points[cls_name] += points
+            family_contributions[cls_name].add("URL_LEGITIMACY")
+            breakdown["url_legitimacy"].append(text)
+            if indicator:
+                threat_indicators.append(indicator)
+
         if url_features and not url_features.get("error"):
             suspicious_tokens = url_features.get("suspicious_token_count", 0)
             if suspicious_tokens >= 3:
-                scores["Phishing"] += 2.0
-                family_contributions["Phishing"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    f"Multiple suspicious URL tokens ({suspicious_tokens}) detected (+2.0 Phishing)"
-                )
-                threat_indicators.append("URL:SUSPICIOUS_TOKENS")
+                url_signal("Phishing", 2.0,
+                           f"Multiple suspicious URL tokens ({suspicious_tokens}) detected (+2.0 Phishing)",
+                           "URL:SUSPICIOUS_TOKENS")
 
             if url_features.get("credential_path"):
-                scores["Phishing"] += 1.5
-                family_contributions["Phishing"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    "Credential-themed path detected (+1.5 Phishing)"
-                )
+                url_signal("Phishing", 1.5, "Credential-themed path detected (+1.5 Phishing)")
 
             if url_features.get("is_ip_hostname"):
-                scores["Phishing"] += 1.0
-                scores["Malware"] += 1.0
-                family_contributions["Phishing"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    "IP address used as hostname (+1.0 Phishing/Malware)"
-                )
+                url_signal("Phishing", 1.0, "IP address used as hostname (+1.0 Phishing/Malware)")
+                url_points["Malware"] += 1.0
 
             if url_features.get("unusual_tld"):
-                scores["Phishing"] += 1.0
-                family_contributions["Phishing"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    "Unusual/suspicious TLD detected (+1.0 Phishing)"
-                )
+                url_signal("Phishing", 1.0, "Unusual/suspicious TLD detected (+1.0 Phishing)")
 
             if url_features.get("has_punycode"):
-                scores["Phishing"] += 1.5
-                family_contributions["Phishing"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    "Punycode/IDN domain detected (+1.5 Phishing)"
-                )
-                threat_indicators.append("URL:PUNYCODE_DOMAIN")
+                url_signal("Phishing", 1.5, "Punycode/IDN domain detected (+1.5 Phishing)", "URL:PUNYCODE_DOMAIN")
 
             if url_features.get("suspicious_port"):
-                scores["Malware"] += 1.0
-                family_contributions["Malware"].add("URL_LEGITIMACY")
-                breakdown["url_legitimacy"].append(
-                    "Suspicious port detected (+1.0 Malware)"
-                )
+                url_signal("Malware", 1.0, "Suspicious port detected (+1.0 Malware)")
 
             if url_features.get("excessive_hyphens") or url_features.get("excessive_dots"):
-                scores["Phishing"] += 0.5
-                breakdown["url_legitimacy"].append(
-                    "Excessive hostname separators (+0.5 Phishing)"
-                )
+                url_points["Phishing"] += 0.5
+                breakdown["url_legitimacy"].append("Excessive hostname separators (+0.5 Phishing)")
+
+            # Registrable-domain-aware impersonation features.
+            impersonation = []
+            if url_features.get("brand_in_subdomain"):
+                impersonation.append("brand name in subdomain of unrelated domain "
+                                     f"{url_features.get('registered_domain')}: "
+                                     + ", ".join(url_features["brand_in_subdomain"]))
+            if url_features.get("brand_in_registered_label"):
+                impersonation.append("brand name combined with other words in registrable domain: "
+                                     + ", ".join(url_features["brand_in_registered_label"]))
+            if url_features.get("brand_lookalike"):
+                impersonation.append("brand look-alike spelling: " + ", ".join(url_features["brand_lookalike"]))
+            if impersonation:
+                url_signal("Phishing", 1.5, "Brand impersonation (" + "; ".join(impersonation) + ") (+1.5 Phishing)",
+                           "URL:BRAND_IMPERSONATION")
+            structural = []
+            if url_features.get("tld_in_subdomain"):
+                structural.append("TLD-like label in subdomain (" + ", ".join(url_features["tld_in_subdomain"]) + ")")
+            if url_features.get("excessive_subdomain_depth"):
+                structural.append(f"deep subdomain chain ({url_features.get('subdomain')})")
+            if url_features.get("random_labels"):
+                structural.append("random-looking hostname label (" + ", ".join(url_features["random_labels"]) + ")")
+            if structural:
+                url_signal("Phishing", 0.5 * min(2, len(structural)),
+                           "Misleading hostname structure: " + "; ".join(structural)
+                           + f" (+{0.5 * min(2, len(structural)):.1f} Phishing)")
+            if url_features.get("host_login_keywords"):
+                if impersonation or structural:
+                    url_signal("Phishing", 1.0,
+                               "Sign-in keyword in hostname (" + ", ".join(url_features["host_login_keywords"])
+                               + ") combined with impersonation/misleading structure (+1.0 Phishing)")
+                else:
+                    breakdown["url_legitimacy"].append(
+                        "Sign-in keyword in hostname (" + ", ".join(url_features["host_login_keywords"])
+                        + ") without other suspicious structure (not scored)")
+
+            for cls_name, points in url_points.items():
+                if points > 0:
+                    applied = min(points, cls.URL_FAMILY_CAP)
+                    scores[cls_name] += applied
+                    if applied < points:
+                        breakdown["url_legitimacy"].append(
+                            f"URL-only {cls_name} evidence capped at {cls.URL_FAMILY_CAP:.1f} "
+                            f"(raw {points:.1f}); URL features alone cannot confirm {cls_name}")
 
             # Normal URL structure supports benign
             if (not suspicious_tokens and not url_features.get("credential_path")
                     and not url_features.get("is_ip_hostname")
                     and not url_features.get("unusual_tld")
                     and not url_features.get("has_punycode")
+                    and not impersonation and not structural
                     and url_features.get("url_length", 0) < 200):
                 scores["Benign"] += 0.5
                 breakdown["url_legitimacy"].append("Normal URL structure (+0.5 Benign)")
@@ -510,7 +545,7 @@ class FinalClassifier:
                     f"Confirmed {top_class}: Corroborated by {independent_count} independent evidence families "
                     f"({', '.join(top_families)})."
                 )
-            elif top_score >= 4.0 and independent_count >= 1:
+            elif top_score >= 4.0 and independent_count >= 1 and top_families != ["URL_LEGITIMACY"]:
                 final_class = top_class
                 risk_level = "HIGH"
                 risk_score = 0.80
@@ -520,11 +555,14 @@ class FinalClassifier:
                 )
             else:
                 final_class = "Unknown"
-                risk_level = "MEDIUM"
-                risk_score = 0.50
+                # Evidence leans malicious but is not corroborated: stay Unknown, with a
+                # risk that reflects the lean (never below the neutral 0.50).
+                risk_score = min(0.70, 0.50 + 0.05 * top_score) if top_score >= 2.0 else 0.50
+                risk_level = "HIGH" if risk_score >= 0.65 else "MEDIUM"
                 summary = (
                     f"Unknown / Needs Review: Insufficient corroboration for {top_class} "
-                    f"(only {independent_count} family, score {top_score:.1f})."
+                    f"(only {independent_count} family: {', '.join(top_families) or 'none'}, "
+                    f"score {top_score:.1f})."
                 )
         elif top_class == "Benign" and top_score >= 4.5 and independent_count >= 3:
             final_class = "Benign"

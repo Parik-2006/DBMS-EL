@@ -256,6 +256,7 @@ class MongoDBRepository:
         self.db_name = os.environ.get('MONGODB_DATABASE', 'nikhil_db')
         self.collection_name = os.environ.get('MONGODB_COLLECTION', 'deep_analysis_cases')
         self.last_store_durable = False
+        self.last_document = None
         self.last_error = None
         self.client = None
         self.collection = collection
@@ -314,6 +315,7 @@ class MongoDBRepository:
         document['updated_at'] = datetime.now(timezone.utc).isoformat()
 
         self.last_store_durable = False
+        self.last_document = document
         self._fallback_cache.put(tenant_id, scan_id, document)
         local_ref = f"{LOCAL_CACHE_PREFIX}{tenant_id}:{scan_id}"
 
@@ -338,6 +340,40 @@ class MongoDBRepository:
         except PyMongoError as exc:
             self._handle_operation_error(exc, 'write', scan_id)
             return local_ref
+
+    def sync_document(self, document, tenant_id):
+        """Replay a queued (already redacted) document into the original collection.
+
+        Idempotent upsert on (tenant_id, scan_id). Never overwrites a newer document
+        (``updated_at`` ordering guard). Returns (outcome, reference) with outcome
+        'STORED' (written and read back), 'SUPERSEDED' (MongoDB holds a newer
+        version) or raises ValueError / PyMongoError.
+        """
+        if not isinstance(document, dict):
+            raise ValueError('queued document is not an object')
+        if document.get('tenant_id') != tenant_id:
+            raise ValueError('queued document tenant does not match the tenant being synchronized')
+        scan_id = self._require_identity(tenant_id, document.get('scan_id'))
+        if not self.is_available():
+            raise ConnectionError('MongoDB is not available')
+        updated_at = str(document.get('updated_at') or '')
+        identity = {'tenant_id': tenant_id, 'scan_id': scan_id}
+        try:
+            existing = self.collection.find_one(identity, {'_id': 1, 'updated_at': 1})
+            if existing and str(existing.get('updated_at') or '') > updated_at:
+                return 'SUPERSEDED', str(existing['_id'])
+            body = dict(document)
+            body.pop('_id', None)
+            body['forensic_recovered_from_outbox'] = True
+            self.collection.update_one(identity, {'$set': body, '$setOnInsert': {'created_at': updated_at}},
+                                       upsert=True)
+            stored = self.collection.find_one(identity, {'_id': 1, 'updated_at': 1})
+        except PyMongoError as exc:
+            self._handle_operation_error(exc, 'outbox-sync', scan_id)
+            raise
+        if not stored or str(stored.get('updated_at') or '') < updated_at:
+            raise ConnectionError('read-back did not return the synchronized document')
+        return 'STORED', str(stored['_id'])
 
     def get_evidence(self, scan_id, tenant_id=None):
         """Return the tenant's own evidence document, or None. Never returns legacy/quarantined docs."""

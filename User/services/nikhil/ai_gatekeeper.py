@@ -58,48 +58,32 @@ class AIGatekeeper:
         net_status = network.get("status", "NOT_RUN")
         wp_indicators = webpage.get("indicators", [])
 
-        # ---- Check for strong deterministic evidence ----
-
         # Count available evidence families
         available_families = 0
         if wp_status == "SUCCESS":
             available_families += 1
         if net_status == "SUCCESS":
             available_families += 1
-        if visual.get("status") == "SUCCESS":
+        if visual.get("status") in ("SUCCESS", "PARTIAL"):
             available_families += 1
         if threat_intel.get("status") in ("SUCCESS", "PARTIAL"):
             available_families += 1
 
-        # Strong malicious signals — no AI needed
         strong_malicious_indicators = [
             "PASSWORD_FORM", "CROSS_DOMAIN_FORM", "CREDENTIAL_HARVESTING_TEXT",
             "DEFACEMENT_TEXT", "SUSPICIOUS_DOWNLOAD"
         ]
         strong_count = sum(1 for ind in wp_indicators if ind in strong_malicious_indicators)
 
-        if strong_count >= 2:
-            return {
-                "ai_required": False,
-                "reason": "Deterministic evidence sufficient — AI not required",
-                "priority": "LOW",
-                "triggers": []
-            }
-
-        # Strong benign signals — clean page, valid SSL, no indicators
+        # NOTE: there are deliberately no early "evidence sufficient" exits here.
+        # Sufficiency is decided below from the *same* pipeline the final decision
+        # uses (FinalClassifier -> completeness assessment -> incomplete-investigation
+        # guard). Earlier shortcuts (">= 2 strong webpage indicators", "clean page +
+        # valid TLS") declared evidence sufficient for cases the final decision then
+        # reported as Unknown, so AI was skipped exactly when it could help (scans 124/125).
         ssl_info = network.get("ssl", {})
         is_clean_webpage = wp_status == "SUCCESS" and len(wp_indicators) == 0
         has_valid_ssl = ssl_info.get("verified") is True
-        no_prompt_injection = not prompt_inj.get("prompt_injection_detected", False)
-        ml_is_malicious = initial_prediction in ("Phishing", "Malware", "Defacement")
-
-        if is_clean_webpage and has_valid_ssl and no_prompt_injection and available_families >= 2 and not ml_is_malicious:
-            return {
-                "ai_required": False,
-                "reason": "Deterministic evidence sufficient — AI not required",
-                "priority": "LOW",
-                "triggers": []
-            }
 
         # ---- Check for conditions where AI would help ----
 
@@ -132,45 +116,46 @@ class AIGatekeeper:
             triggers.append("THREAT_INTEL_WEBPAGE_CONFLICT")
             priority = "HIGH"
 
-        # ---- Preliminary deterministic classification evaluation ----
-        # If deterministic evidence alone produces Unknown or insufficient corroboration (<2 families),
-        # deterministic evidence is NOT sufficient and AI is eligible to assist.
+        # ---- Preliminary deterministic decision (identical rules to the final one) ----
+        preview = None
         try:
-            from User.services.nikhil.final_classifier import FinalClassifier
-            det_evidence = dict(evidence_data)
-            det_evidence["ai_analysis"] = {"status": "NOT_RUN"}
-            det_result = FinalClassifier.classify_with_corroboration(
-                det_evidence,
-                initial_prediction=initial_prediction,
-                initial_confidence=initial_confidence
-            )
-            det_class = det_result.get("final_classification")
-            corroboration = det_result.get("corroboration", {})
-            independent_count = corroboration.get("independent_families", 0)
-            has_conflict = corroboration.get("conflicting", False)
+            preview = cls.deterministic_preview(evidence_data, initial_prediction, initial_confidence)
+            det_class = preview["classification"]
+            independent_count = preview["independent_families"]
+            has_conflict = preview["conflicting"]
 
             if has_conflict:
                 if "EVIDENCE_CONFLICT" not in triggers:
                     triggers.append("EVIDENCE_CONFLICT")
                 priority = "HIGH"
+            elif preview["guard_applied"]:
+                # Evidence leaned Benign but the investigation is incomplete, so the
+                # final decision will be Unknown: AI interpretation of what *was*
+                # collected is useful (it cannot fill the gap or confirm Benign).
+                triggers.append("INCOMPLETE_EVIDENCE")
+                if priority != "HIGH":
+                    priority = "MEDIUM"
             elif det_class == "Unknown" or independent_count < 2:
                 if "INSUFFICIENT_CORROBORATION" not in triggers:
                     triggers.append("INSUFFICIENT_CORROBORATION")
                 if priority != "HIGH":
                     priority = "MEDIUM"
-            elif det_class in ("Benign", "Phishing", "Malware", "Defacement") and independent_count >= 2 and not has_conflict:
-                # Deterministic evidence is genuinely corroborated across 2+ independent families!
-                # If only ML_WEBPAGE_CONFLICT was flagged, independent corroboration already resolved it.
+            elif det_class in ("Benign", "Phishing", "Malware", "Defacement") and independent_count >= 2:
+                # Deterministic evidence is corroborated across 2+ independent families
+                # and the investigation is complete enough to state it. If only
+                # ML_WEBPAGE_CONFLICT was flagged, corroboration already resolved it.
                 if not triggers or triggers == ["ML_WEBPAGE_CONFLICT"]:
                     return {
                         "ai_required": False,
                         "reason": "Deterministic evidence sufficient — AI not required",
                         "priority": "LOW",
-                        "triggers": []
+                        "triggers": [],
+                        "deterministic_preview": preview,
+                        "deterministic_sufficient": True,
                     }
         except Exception as e:
             logger.warning(f"Preliminary classifier evaluation error in gatekeeper: {e}")
-            if available_families < 2 and "INSUFFICIENT_CORROBORATION" not in triggers:
+            if "INSUFFICIENT_CORROBORATION" not in triggers:
                 triggers.append("INSUFFICIENT_CORROBORATION")
 
         ai_required = len(triggers) > 0
@@ -182,9 +167,45 @@ class AIGatekeeper:
 
         logger.info(f"AIGatekeeper decision: ai_required={ai_required}, priority={priority}, triggers={triggers}")
 
+        # When the deterministic decision already stands on its own (complete,
+        # corroborated, no conflict), AI is only an extra opinion: its failure must not
+        # turn that decision into "incomplete".
+        deterministic_sufficient = bool(
+            preview and preview["classification"] != "Unknown" and not preview["conflicting"]
+            and preview["independent_families"] >= 2)
         return {
             "ai_required": ai_required,
             "reason": reason,
             "priority": priority,
-            "triggers": triggers
+            "triggers": triggers,
+            "deterministic_preview": preview,
+            "deterministic_sufficient": deterministic_sufficient,
+        }
+
+    @staticmethod
+    def deterministic_preview(evidence_data, initial_prediction=None, initial_confidence=None):
+        """What the final decision would be without AI, using the shared rules:
+        FinalClassifier, FallbackOrchestrator.assess_completeness and
+        NikhilService._apply_incomplete_guard (no duplicated thresholds)."""
+        from User.services.nikhil.final_classifier import FinalClassifier
+        from User.services.nikhil.orchestration_service import FallbackOrchestrator
+        from User.services.nikhil.nikhil_service import NikhilService
+
+        det_evidence = dict(evidence_data)
+        det_evidence["ai_analysis"] = {"status": "NOT_RUN"}
+        result = FinalClassifier.classify_with_corroboration(
+            det_evidence, initial_prediction=initial_prediction, initial_confidence=initial_confidence)
+        completeness_input = {k: v for k, v in det_evidence.items() if k != "ai_analysis"}
+        complete, reasons = FallbackOrchestrator.assess_completeness(completeness_input)
+        guarded = NikhilService._apply_incomplete_guard(
+            result, {"investigation": {"complete": complete, "incomplete_reasons": reasons}})
+        corroboration = result.get("corroboration", {})
+        return {
+            "raw_classification": result.get("final_classification"),
+            "classification": guarded.get("final_classification"),
+            "guard_applied": guarded.get("final_classification") != result.get("final_classification"),
+            "independent_families": corroboration.get("independent_families", 0),
+            "conflicting": bool(corroboration.get("conflicting", False)),
+            "investigation_complete": complete,
+            "incomplete_reasons": reasons,
         }

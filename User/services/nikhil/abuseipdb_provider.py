@@ -6,6 +6,7 @@ import os
 import ipaddress
 import logging
 import requests
+from User.services.nikhil import provider_http
 from User.services.nikhil.free_only_guard import FreeOnlyGuard
 
 logger = logging.getLogger(__name__)
@@ -103,8 +104,8 @@ class AbuseIPDBProvider:
         }
 
         try:
-            response = requests.get(
-                ABUSEIPDB_CHECK_ENDPOINT,
+            response = provider_http.request(
+                'GET', ABUSEIPDB_CHECK_ENDPOINT, provider='AbuseIPDB',
                 headers=headers,
                 params=params,
                 timeout=self.timeout

@@ -70,12 +70,60 @@ class OutboundBlocked(Exception):
 
 
 class OutboundError(Exception):
-    """Destination could not be reached / validated reliably (unavailable)."""
+    """Destination could not be reached / validated reliably (unavailable).
 
-    def __init__(self, reason: str, detail: str = ''):
+    ``history`` holds the URLs already visited (redirect hops) before the failure,
+    so a failure on a later hop does not lose the redirect evidence.
+    ``attempts`` lists per-address connection attempts made for the failing hop.
+    """
+
+    def __init__(self, reason: str, detail: str = '', history: Optional[List[str]] = None,
+                 attempts: Optional[List[dict]] = None):
         self.reason = reason
         self.detail = detail
+        self.history = list(history or [])
+        self.attempts = list(attempts or [])
         super().__init__(f"{reason}: {detail}" if detail else reason)
+
+
+# DNS failure kinds (getaddrinfo error codes differ between Windows and POSIX).
+_NXDOMAIN_CODES = {getattr(socket, name) for name in ('EAI_NONAME',) if hasattr(socket, name)} | {11001}
+_NODATA_CODES = {getattr(socket, name) for name in ('EAI_NODATA',) if hasattr(socket, name)} | {11004}
+_DNS_TEMPORARY_CODES = {getattr(socket, name) for name in ('EAI_AGAIN',) if hasattr(socket, name)} | {11002}
+
+
+def classify_dns_error(exc) -> str:
+    """'nxdomain' | 'no_address' | 'temporary_failure' | 'resolver_error'."""
+    code = exc.args[0] if getattr(exc, 'args', None) and isinstance(exc.args[0], int) else None
+    if code in _NXDOMAIN_CODES:
+        return 'nxdomain'
+    if code in _NODATA_CODES:
+        return 'no_address'
+    if code in _DNS_TEMPORARY_CODES:
+        return 'temporary_failure'
+    return 'resolver_error'
+
+
+def classify_tls_error(exc) -> str:
+    """'certificate_verify_failed' | 'handshake_failed:<reason>' for an SSL failure."""
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return 'certificate_verify_failed'
+        if type(current).__name__ == 'CertificateError':  # urllib3 / ssl hostname mismatch
+            return 'certificate_hostname_mismatch'
+        current = current.__cause__ or current.__context__ or (
+            current.args[0] if getattr(current, 'args', None) and isinstance(current.args[0], BaseException)
+            else None)
+    text = str(exc)
+    if 'CERTIFICATE_VERIFY_FAILED' in text or 'certificate verify failed' in text:
+        return 'certificate_verify_failed'
+    if "doesn't match" in text or 'hostname mismatch' in text.lower():
+        return 'certificate_hostname_mismatch'
+    match = re.search(r'\[SSL: ([A-Z0-9_]+)\]', text)
+    return f"handshake_failed:{match.group(1).lower()}" if match else 'handshake_failed'
 
 
 @dataclass
@@ -197,7 +245,9 @@ def resolve_host(host: str, port: int, timeout: float = 3.0) -> List[str]:
         return list(future.result(timeout=timeout))
     except concurrent.futures.TimeoutError:
         raise OutboundError('dns_timeout', host)
-    except (socket.gaierror, OSError, UnicodeError) as exc:
+    except socket.gaierror as exc:
+        raise OutboundError('dns_resolution_failed', f"{host}: {classify_dns_error(exc)}")
+    except (OSError, UnicodeError) as exc:
         raise OutboundError('dns_resolution_failed', f"{host}: {type(exc).__name__}")
 
 
@@ -360,6 +410,21 @@ def _make_pool(target: ValidatedTarget, ip: str, connect_timeout: float, read_ti
                                       retries=False, maxsize=1)
 
 
+MAX_CONNECT_CANDIDATES = 2
+
+
+def connection_candidates(addresses: List[str]) -> List[str]:
+    """First validated address, then (if any) the first address of the other IP family."""
+    if not addresses:
+        return []
+    first = addresses[0]
+    first_v6 = ':' in first
+    alternate = next((a for a in addresses[1:] if (':' in a) != first_v6), None)
+    if alternate is None:
+        alternate = next((a for a in addresses[1:] if a != first), None)
+    return [first] + ([alternate] if alternate else [])[:MAX_CONNECT_CANDIDATES - 1]
+
+
 def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, str]] = None,
                  max_bytes: int = 1024 * 1024, max_redirects: int = 3,
                  connect_timeout: float = 3.0, read_timeout: float = 5.0,
@@ -384,27 +449,65 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
     while True:
         remaining = total_timeout - (time.monotonic() - start)
         if remaining <= 0:
-            raise OutboundError('timeout', 'overall request deadline exceeded')
-        target = validate_url(current, dns_timeout=min(3.0, remaining))
-        ip = target.addresses[0]
-        pool = pool_factory(target, ip, min(connect_timeout, remaining), min(read_timeout, remaining))
+            raise OutboundError('timeout', 'overall request deadline exceeded', history=history)
+        try:
+            target = validate_url(current, dns_timeout=min(3.0, remaining))
+        except OutboundError as exc:
+            exc.history = list(history)
+            raise
         req_headers = dict(base_headers)
         req_headers['Host'] = target.host_header
-        try:
-            resp = pool.urlopen(method, target.path_and_query, headers=req_headers, redirect=False,
-                                retries=False, preload_content=False, assert_same_host=False)
-        except urllib3.exceptions.SSLError as exc:
-            raise OutboundError('tls_error', type(exc).__name__)
-        except urllib3.exceptions.ConnectTimeoutError as exc:
-            raise OutboundError('timeout', 'connect_timeout') from exc
-        except urllib3.exceptions.ReadTimeoutError as exc:
-            raise OutboundError('timeout', 'read_timeout') from exc
-        except socket.timeout as exc:
-            raise OutboundError('timeout', 'socket_timeout') from exc
-        except urllib3.exceptions.HTTPError as exc:
-            raise OutboundError('connection_failed', type(exc).__name__)
-        except OSError as exc:
-            raise OutboundError('connection_failed', type(exc).__name__)
+        attempts: List[dict] = []
+        resp = None
+        ip = None
+        last = OutboundError('connection_failed', 'no_address', history=history)
+        # Connect-level failures (no TCP connection established) are retried once on
+        # a *different, already validated* address, preferring the other IP family:
+        # a host whose first DNS answer is an unreachable IPv6 address would otherwise
+        # fail every time at the connect timeout. Every candidate passed validate_url,
+        # so SSRF protection and DNS pinning are unchanged.
+        for ip in connection_candidates(target.addresses):
+            remaining = total_timeout - (time.monotonic() - start)
+            if remaining <= 0.5 and attempts:
+                break
+            attempt_start = time.monotonic()
+            pool = pool_factory(target, ip, min(connect_timeout, remaining), min(read_timeout, remaining))
+            try:
+                resp = pool.urlopen(method, target.path_and_query, headers=req_headers, redirect=False,
+                                    retries=False, preload_content=False, assert_same_host=False)
+                attempts.append({'ip': ip, 'outcome': 'connected',
+                                 'seconds': round(time.monotonic() - attempt_start, 3)})
+                break
+            except urllib3.exceptions.SSLError as exc:
+                raise OutboundError('tls_error', classify_tls_error(exc), history=history,
+                                    attempts=attempts + [{'ip': ip, 'outcome': 'tls_error'}])
+            except urllib3.exceptions.ConnectTimeoutError as exc:
+                attempts.append({'ip': ip, 'outcome': 'connect_timeout',
+                                 'seconds': round(time.monotonic() - attempt_start, 3)})
+                last = OutboundError('timeout', 'connect_timeout', history=history, attempts=attempts)
+                last.__cause__ = exc
+            except urllib3.exceptions.ReadTimeoutError as exc:
+                raise OutboundError('timeout', 'read_timeout', history=history,
+                                    attempts=attempts + [{'ip': ip, 'outcome': 'read_timeout'}]) from exc
+            except socket.timeout as exc:
+                raise OutboundError('timeout', 'socket_timeout', history=history, attempts=attempts) from exc
+            except urllib3.exceptions.NewConnectionError as exc:
+                kind = 'connection_refused' if isinstance(
+                    getattr(exc, '__cause__', None) or getattr(exc, '__context__', None),
+                    ConnectionRefusedError) or 'refused' in str(exc).lower() else 'connect_error'
+                attempts.append({'ip': ip, 'outcome': kind,
+                                 'seconds': round(time.monotonic() - attempt_start, 3)})
+                last = OutboundError('connection_failed', kind, history=history, attempts=attempts)
+            except urllib3.exceptions.HTTPError as exc:
+                raise OutboundError('connection_failed', type(exc).__name__, history=history,
+                                    attempts=attempts + [{'ip': ip, 'outcome': type(exc).__name__}])
+            except OSError as exc:
+                attempts.append({'ip': ip, 'outcome': type(exc).__name__,
+                                 'seconds': round(time.monotonic() - attempt_start, 3)})
+                last = OutboundError('connection_failed', type(exc).__name__, history=history,
+                                     attempts=attempts)
+        if resp is None:
+            raise last
 
         status = resp.status
         resp_headers = {k: v for k, v in resp.headers.items()}
@@ -416,7 +519,9 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
                 pass
             history.append(target.url)
             if len(history) > max_redirects:
-                raise OutboundBlocked('too_many_redirects', f"limit {max_redirects}")
+                blocked = OutboundBlocked('too_many_redirects', f"limit {max_redirects}")
+                blocked.history = list(history)
+                raise blocked
             current = urljoin(target.url, location)
             if status == 303:
                 method = 'GET' if method != 'HEAD' else 'HEAD'
@@ -445,11 +550,11 @@ def safe_request(url: str, method: str = 'GET', *, headers: Optional[Dict[str, s
                         timed_out = True
                         break
             except urllib3.exceptions.ReadTimeoutError as exc:
-                raise OutboundError('timeout', 'read_timeout') from exc
+                raise OutboundError('timeout', 'read_timeout', history=history) from exc
             except socket.timeout as exc:
-                raise OutboundError('timeout', 'read_timeout') from exc
+                raise OutboundError('timeout', 'read_timeout', history=history) from exc
             except urllib3.exceptions.HTTPError as exc:
-                raise OutboundError('connection_failed', type(exc).__name__)
+                raise OutboundError('connection_failed', type(exc).__name__, history=history)
         try:
             resp.release_conn()
         except Exception:

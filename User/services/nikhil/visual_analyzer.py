@@ -8,7 +8,6 @@ from django.conf import settings
 from User.security import outbound
 from User.security.redaction import safe_exception_message
 from User.security.tenancy import is_valid_tenant_id, storage_key
-from User.services.domain_normalization import ensure_scheme
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +45,20 @@ class VisualAnalyzer:
     LAUNCH_TIMEOUT_MS = 10000      # Chromium start-up (Playwright default is 30 s)
     MAX_SUBRESOURCES = 40
     MAX_RESOURCE_BYTES = 2 * 1024 * 1024
+    # Playwright's sync route handlers run one at a time on the dispatcher thread,
+    # so sub-resources are fetched serially. Measured on github.com: 31 sub-requests
+    # took 15.7 s in total and navigation never reached DOMContentLoaded within 8 s.
+    # Sub-resources therefore share one time budget; once it is spent, the rest are
+    # aborted and the page renders with what arrived.
+    SUBRESOURCE_BUDGET_SECONDS = 5.0
+    SUBRESOURCE_TIMEOUT_SECONDS = 3.0
+    MAX_IMAGES = 15
+    MIN_RUN_SECONDS = 6.0          # below this, a browser run cannot finish: report UNAVAILABLE
+    SCREENSHOT_TIMEOUT_MS = 3000
     BLACKHOLE_PROXY = 'http://127.0.0.1:9'
     USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PhishScan/1.0"
-    BLOCKED_RESOURCE_TYPES = frozenset({'websocket', 'eventsource', 'manifest', 'ping', 'texttrack', 'media'})
+    BLOCKED_RESOURCE_TYPES = frozenset({'websocket', 'eventsource', 'manifest', 'ping', 'texttrack', 'media',
+                                        'font', 'other'})
     BROWSER_ARGS = (
         "--no-sandbox",
         "--disable-setuid-sandbox",
@@ -92,9 +102,24 @@ class VisualAnalyzer:
             "timestamp": time.time(),
         }
 
+    @staticmethod
+    def _is_main_document(request):
+        """Top-level navigation request (the page itself), not a sub-resource or frame."""
+        try:
+            return bool(request.is_navigation_request()) and request.frame.parent_frame is None
+        except Exception:
+            return getattr(request, 'resource_type', '') == 'document'
+
     @classmethod
-    def analyze_visual(cls, url, scan_id=None, tenant_id=None, investigation_id=None):
+    def analyze_visual(cls, url, scan_id=None, tenant_id=None, investigation_id=None, deadline_seconds=None):
+        """Render the page with controlled egress and capture a screenshot.
+
+        ``deadline_seconds`` is the wall-clock time this run may use (the orchestrator
+        passes what is left of the collector limit after waiting for a browser slot),
+        so the browser is always shut down by this method rather than abandoned.
+        """
         evidence = cls._base_evidence(url)
+        run_started = time.monotonic()
 
         if not getattr(settings, 'VISUAL_ANALYSIS_ENABLED', True):
             evidence["status"] = "UNAVAILABLE"
@@ -115,7 +140,16 @@ class VisualAnalyzer:
             evidence["error"] = "Visual analysis requires a server-side tenant and investigation identity"
             return evidence
 
-        target_url = ensure_scheme(url)
+        if deadline_seconds is not None and deadline_seconds < cls.MIN_RUN_SECONDS:
+            evidence["status"] = "UNAVAILABLE"
+            evidence["error"] = (f"Visual analysis skipped: only {deadline_seconds:.1f}s of the collector "
+                                 "time limit remained after waiting for a browser slot")
+            return evidence
+
+        from User.services.nikhil.webpage_analyzer import WebpageAnalyzer
+        candidates, scheme_inferred = WebpageAnalyzer.candidate_urls(url)
+        evidence["scheme_inferred"] = scheme_inferred
+        target_url = candidates[0]
         try:
             outbound.validate_url(target_url)
         except outbound.OutboundBlocked as blocked:
@@ -125,32 +159,62 @@ class VisualAnalyzer:
             return evidence
         except outbound.OutboundError as err:
             evidence["status"] = "UNAVAILABLE"
-            evidence["error"] = f"Destination could not be validated: {err.reason}"
+            kind = err.detail.rsplit(': ', 1)[-1] if ': ' in (err.detail or '') else err.reason
+            evidence["error"] = f"Destination could not be validated: {err.reason} ({kind})"
             return evidence
 
         path, reference = cls.screenshot_location(tenant_id, investigation_id)
-        stats = {"fulfilled": 0, "blocked": 0, "failed": 0}
+        stats = {"fulfilled": 0, "blocked": 0, "failed": 0, "budget_aborted": 0, "images": 0,
+                 "subresource_seconds": 0.0}
+        main_doc = {"url": None, "failure": None, "status": None}
+        nav = {"started": None, "closing": False}
 
         def handle_route(route, request):
             try:
+                if nav["closing"]:
+                    return route.abort('aborted')
+                is_main = cls._is_main_document(request)
                 if request.method not in ('GET', 'HEAD') or request.resource_type in cls.BLOCKED_RESOURCE_TYPES:
                     stats["blocked"] += 1
                     return route.abort('blockedbyclient')
-                if stats["fulfilled"] >= cls.MAX_SUBRESOURCES:
-                    stats["blocked"] += 1
-                    return route.abort('blockedbyclient')
+                if not is_main:
+                    if stats["fulfilled"] >= cls.MAX_SUBRESOURCES:
+                        stats["blocked"] += 1
+                        return route.abort('blockedbyclient')
+                    if request.resource_type == 'image':
+                        if stats["images"] >= cls.MAX_IMAGES:
+                            stats["blocked"] += 1
+                            return route.abort('blockedbyclient')
+                        stats["images"] += 1
+                    if (nav["started"] is not None and
+                            time.monotonic() - nav["started"] > cls.SUBRESOURCE_BUDGET_SECONDS):
+                        stats["budget_aborted"] += 1
+                        return route.abort('timedout')
+                started = time.monotonic()
                 try:
                     resp = outbound.safe_request(
                         request.url, method=request.method,
-                        headers={"User-Agent": cls.USER_AGENT, "Accept": request.headers.get('accept', '*/*')},
-                        max_bytes=cls.MAX_RESOURCE_BYTES, max_redirects=3, total_timeout=6.0)
-                except outbound.OutboundBlocked:
+                        headers={"User-Agent": WebpageAnalyzer.USER_AGENT,
+                                 "Accept": request.headers.get('accept', '*/*'),
+                                 "Accept-Encoding": "gzip, deflate"},
+                        max_bytes=cls.MAX_RESOURCE_BYTES, max_redirects=3,
+                        total_timeout=6.0 if is_main else cls.SUBRESOURCE_TIMEOUT_SECONDS)
+                except outbound.OutboundBlocked as blocked:
                     stats["blocked"] += 1
+                    if is_main:
+                        main_doc.update(url=request.url, failure=f"blocked by outbound policy: {blocked.reason}")
                     return route.abort('blockedbyclient')
-                except outbound.OutboundError:
+                except outbound.OutboundError as err:
                     stats["failed"] += 1
+                    if is_main:
+                        main_doc.update(url=request.url, failure=f"{err.reason}: {err.detail}".rstrip(': '))
                     return route.abort('failed')
+                finally:
+                    if not is_main:
+                        stats["subresource_seconds"] += time.monotonic() - started
                 stats["fulfilled"] += 1
+                if is_main:
+                    main_doc.update(url=request.url, status=resp.status)
                 content_type = next((v for k, v in resp.headers.items() if k.lower() == 'content-type'),
                                     'application/octet-stream')
                 return route.fulfill(status=resp.status, headers={'Content-Type': content_type}, body=resp.body)
@@ -161,12 +225,21 @@ class VisualAnalyzer:
                 except Exception:
                     return None
 
+        budget_ms = None
+        if deadline_seconds is not None:
+            budget_ms = max(1000, int((deadline_seconds - (time.monotonic() - run_started)) * 1000))
         browser = None
+        partial = False
+        nav_error = None
+        timings = {}
         try:
             with sync_playwright() as p:
+                t = time.monotonic()
+                launch_ms = cls.LAUNCH_TIMEOUT_MS if budget_ms is None else min(cls.LAUNCH_TIMEOUT_MS, budget_ms)
                 browser = p.chromium.launch(headless=True, args=list(cls.BROWSER_ARGS),
-                                            timeout=cls.LAUNCH_TIMEOUT_MS,
+                                            timeout=launch_ms,
                                             proxy={"server": cls.BLACKHOLE_PROXY, "bypass": "<-loopback>"})
+                timings["launch_s"] = round(time.monotonic() - t, 2)
                 context = browser.new_context(
                     viewport={"width": 1280, "height": 800},
                     java_script_enabled=False,
@@ -178,13 +251,54 @@ class VisualAnalyzer:
                 )
                 context.route('**/*', handle_route)
                 page = context.new_page()
-                page.set_default_navigation_timeout(cls.NAVIGATION_TIMEOUT_MS)
-                page.set_default_timeout(cls.TOTAL_TIMEOUT_MS)
-                page.goto(target_url, wait_until="domcontentloaded")
-                evidence["title"] = (page.title() or '')[:300]
 
+                def remaining_ms():
+                    if deadline_seconds is None:
+                        return cls.TOTAL_TIMEOUT_MS
+                    return int((deadline_seconds - (time.monotonic() - run_started)) * 1000)
+
+                navigated = False
+                for index, candidate in enumerate(candidates):
+                    nav_ms = min(cls.NAVIGATION_TIMEOUT_MS, max(1000, remaining_ms() - cls.SCREENSHOT_TIMEOUT_MS - 500))
+                    page.set_default_navigation_timeout(nav_ms)
+                    page.set_default_timeout(min(cls.TOTAL_TIMEOUT_MS, max(1000, remaining_ms())))
+                    main_doc.update(url=None, failure=None, status=None)
+                    nav["started"] = time.monotonic()
+                    try:
+                        page.goto(candidate, wait_until="domcontentloaded")
+                        target_url = candidate
+                        navigated = True
+                        break
+                    except Exception as exc:  # playwright Error / TimeoutError
+                        nav_error = exc
+                        failure = main_doc.get("failure") or ""
+                        connect_level = ('connect_timeout' in failure or 'connection_refused' in failure
+                                         or 'connect_error' in failure)
+                        if main_doc.get("status") is not None and type(exc).__name__ == 'TimeoutError':
+                            # Main document arrived; sub-resources were slow. Keep what rendered.
+                            target_url = candidate
+                            partial = True
+                            break
+                        if connect_level and index + 1 < len(candidates) and remaining_ms() > 4000:
+                            continue  # scheme-less input: try HTTP after HTTPS failed to connect
+                        target_url = candidate
+                        break
+                timings["navigation_s"] = round(time.monotonic() - nav["started"], 2)
+                evidence["url_rendered"] = target_url
+                if not navigated and not partial:
+                    nav["closing"] = True
+                    raise nav_error
+
+                try:
+                    evidence["title"] = (page.title() or '')[:300]
+                except Exception:
+                    pass
+                nav["closing"] = True  # no more network: abort anything still queued
                 os.makedirs(os.path.dirname(path), exist_ok=True)
+                t = time.monotonic()
+                page.set_default_timeout(min(cls.SCREENSHOT_TIMEOUT_MS, max(1000, remaining_ms())))
                 page.screenshot(path=path, full_page=False)
+                timings["screenshot_s"] = round(time.monotonic() - t, 2)
                 browser.close()
                 browser = None
 
@@ -198,22 +312,43 @@ class VisualAnalyzer:
                 return evidence
 
             evidence["screenshot_reference"] = reference
-            evidence["status"] = "SUCCESS"
+            evidence["status"] = "PARTIAL" if partial else "SUCCESS"
             evidence["visual_metadata"] = {
                 "viewport": {"width": 1280, "height": 800},
                 "file_size_bytes": size,
+                "main_document_status": main_doc.get("status"),
                 "requests_fulfilled": stats["fulfilled"],
                 "requests_blocked": stats["blocked"],
                 "requests_failed": stats["failed"],
+                "requests_aborted_time_budget": stats["budget_aborted"],
+                "subresource_seconds": round(stats["subresource_seconds"], 2),
+                "timings": timings,
                 "egress": "controlled (pinned transport via route.fulfill; black-hole proxy)",
             }
-            evidence["visual_findings"].append("Screenshot captured with controlled egress")
+            if partial:
+                evidence["error"] = ("Navigation did not reach DOMContentLoaded within the time limit; "
+                                     "screenshot shows the partially rendered page")
+                evidence["visual_findings"].append("Partial screenshot captured (slow page resources)")
+            else:
+                evidence["visual_findings"].append("Screenshot captured with controlled egress")
+            if (main_doc.get("status") or 0) >= 400:
+                evidence["visual_findings"].append(
+                    f"Screenshot shows the website's HTTP {main_doc['status']} response page, "
+                    "not the requested content")
         except Exception as e:
-            details = safe_exception_message(e, limit=1200)
+            details = safe_exception_message(e, limit=600)
             details = re.sub(r'https?://[^\s\'"]+', '[target URL]', details)
+            details = details.split('\n', 1)[0]
+            if main_doc.get("failure"):
+                # Replace Chromium's opaque net::ERR_FAILED with the real transport reason.
+                details = f"main document fetch failed ({main_doc['failure']})"
+            elif main_doc.get("status") is not None and main_doc["status"] >= 400:
+                details = f"main document returned HTTP {main_doc['status']}; {details}"
             logger.warning("Visual analysis failed for scan %s: %s", scan_id, details)
             evidence["status"] = "UNAVAILABLE"
             evidence["error"] = f"Browser automation execution failed: {details}"
+            evidence["visual_metadata"] = {"timings": timings, "requests_fulfilled": stats["fulfilled"],
+                                           "requests_failed": stats["failed"]}
             evidence["visual_findings"].append("Visual capture error")
         finally:
             if browser is not None:
@@ -221,6 +356,7 @@ class VisualAnalyzer:
                     browser.close()
                 except Exception:
                     pass
+            evidence["duration_seconds"] = round(time.monotonic() - run_started, 2)
         return evidence
 
     @classmethod

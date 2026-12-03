@@ -623,6 +623,11 @@ def _forensic_notice(forensic_status):
     if forensic_status == 'NOT_CONFIGURED':
         return ('info', 'Forensic evidence storage (MongoDB) is not configured; the detailed '
                         'evidence was kept in server memory only.')
+    if forensic_status == 'QUEUED':
+        return ('warning', 'The classification was saved, but the detailed forensic evidence could not be '
+                           'stored in MongoDB (database unreachable). It is NOT STORED in MongoDB yet: it was '
+                           'queued durably in your own database and will be synchronized automatically '
+                           'when MongoDB is reachable again (survives restarts).')
     return ('warning', 'The classification was saved, but the detailed forensic evidence could not be '
                        'stored in MongoDB (database unreachable). It is kept temporarily in server memory '
                        'only and will be lost on restart.')
@@ -863,6 +868,14 @@ def predict(request):
     return _render_predict(request, context, status=status)
 
 
+def _abuseipdb_badge(abuse):
+    """Abuse score only for an answered lookup; otherwise the lookup status (never '0%')."""
+    status = abuse.get('status') or 'NOT_RUN'
+    if status in ('SUCCESS', 'NO_MATCH') and abuse.get('abuse_confidence_score') is not None:
+        return f"{abuse.get('abuse_confidence_score')}% abuse confidence"
+    return f"Not verified ({status})"
+
+
 def _threat_intel_badges(evidence_doc):
     ti_doc = (evidence_doc or {}).get('threat_intelligence') or {}
     sources = ti_doc.get('sources', {}) or {}
@@ -870,9 +883,9 @@ def _threat_intel_badges(evidence_doc):
     trusted = sources.get('trusted_domain', {}) or {}
     malicious = local_sql.get('known_malicious_in_domain', 0) or 0
     return {
-        'threatfox': (sources.get('threatfox', {}) or {}).get('status', 'NO_MATCH'),
-        'urlhaus': (sources.get('urlhaus', {}) or {}).get('status', 'NO_MATCH'),
-        'abuseipdb': f"{(sources.get('abuseipdb', {}) or {}).get('abuse_confidence_score', 0)}% abuse confidence",
+        'threatfox': (sources.get('threatfox', {}) or {}).get('status', 'NOT_RUN'),
+        'urlhaus': (sources.get('urlhaus', {}) or {}).get('status', 'NOT_RUN'),
+        'abuseipdb': _abuseipdb_badge(sources.get('abuseipdb', {}) or {}),
         'local_sql': f"{malicious} historical malicious" if malicious > 0 else "No historical indicator",
         'trusted_domain': trusted.get('category') or ("Verified" if trusted.get('is_known') else "Not Listed"),
     }

@@ -98,6 +98,32 @@ SUSPICIOUS_URL_TOKENS = {
     "download-now", "install", "update-required"
 }
 
+# Frequently impersonated brands (static, offline list). A brand token in a
+# *subdomain* of an unrelated registrable domain, or a near-miss spelling of one,
+# is a classic phishing pattern (e.g. "signin.eby.de.<random>.civpro.co.za").
+IMPERSONATED_BRANDS = frozenset({
+    "paypal", "ebay", "apple", "icloud", "microsoft", "office365", "outlook", "hotmail",
+    "google", "gmail", "amazon", "netflix", "facebook", "instagram", "whatsapp", "linkedin",
+    "dropbox", "docusign", "adobe", "wellsfargo", "bankofamerica", "citibank", "hsbc",
+    "barclays", "santander", "sbi", "onlinesbi", "hdfc", "icici", "axisbank", "paytm",
+    "phonepe", "dhl", "fedex", "usps", "coinbase", "binance", "metamask", "blockchain",
+    "yahoo", "twitter", "telegram", "spotify", "americanexpress", "amex", "mastercard",
+    "flipkart", "github", "steamcommunity", "roblox", "booking", "airbnb", "irs", "hmrc",
+})
+# Brands long and distinctive enough for one-edit look-alike matching (ordinary
+# words such as "apple", "live" or "steam" would produce false positives).
+FUZZY_BRANDS = frozenset(b for b in IMPERSONATED_BRANDS
+                         if len(b) >= 4 and b not in {"apple", "yahoo", "booking", "amex", "blockchain"})
+# Account / sign-in words used as hostname labels by credential-phishing kits.
+HOST_LOGIN_KEYWORDS = frozenset({
+    "login", "signin", "sign-in", "logon", "log-in", "verify", "verification", "secure",
+    "account", "accounts", "auth", "webscr", "update", "wallet", "banking", "recover", "unlock",
+})
+# Labels that look like a TLD; inside a subdomain they make the host read like
+# another site ("paypal.com.evil.example").
+TLD_LIKE_LABELS = frozenset({"com", "net", "org", "de", "co", "uk", "in", "us", "io", "fr", "es", "it",
+                             "ru", "cn", "jp", "br", "au", "info", "biz", "gov", "edu"})
+
 # Suspicious ports (not standard HTTP/HTTPS)
 SUSPICIOUS_PORTS = {8080, 8443, 4443, 9090, 3000, 5000, 7777, 6666}
 
@@ -276,6 +302,12 @@ class TrustedDomainService:
             excessive_hyphens = hostname.count("-") >= 3
             excessive_dots = hostname.count(".") >= 5
 
+            # Registrable-domain-aware structure (public-suffix aware: "a.b.civpro.co.za"
+            # has subdomain "a.b" and registrable domain "civpro.co.za").
+            structure = cls.hostname_structure(hostname, ext) if not is_ip else {}
+            if structure:
+                subdomain_depth = structure["subdomain_label_count"]
+
             return {
                 "url_length": url_length,
                 "hostname_length": hostname_length,
@@ -297,12 +329,86 @@ class TrustedDomainService:
                 "encoded_chars": encoded_chars,
                 "excessive_hyphens": excessive_hyphens,
                 "excessive_dots": excessive_dots,
-                "tld": tld
+                "tld": tld,
+                "registered_domain": structure.get("registered_domain", hostname),
+                "subdomain": structure.get("subdomain", ""),
+                "excessive_subdomain_depth": structure.get("subdomain_label_count", 0) >= 3,
+                "brand_in_subdomain": structure.get("brand_in_subdomain", []),
+                "brand_in_registered_label": structure.get("brand_in_registered_label", []),
+                "brand_lookalike": structure.get("brand_lookalike", []),
+                "brand_impersonation": bool(structure.get("brand_in_subdomain")
+                                            or structure.get("brand_in_registered_label")
+                                            or structure.get("brand_lookalike")),
+                "tld_in_subdomain": structure.get("tld_in_subdomain", []),
+                "host_login_keywords": structure.get("host_login_keywords", []),
+                "random_labels": structure.get("random_labels", []),
             }
 
         except Exception as e:
             logger.warning(f"URL feature extraction error: {e}")
             return {"error": str(e)}
+
+    @staticmethod
+    def _within_one_edit(a, b):
+        """True when a and b differ by exactly one insertion, deletion or substitution."""
+        if a == b or abs(len(a) - len(b)) > 1:
+            return False
+        if len(a) == len(b):
+            return sum(x != y for x, y in zip(a, b)) == 1
+        short, long_ = (a, b) if len(a) < len(b) else (b, a)
+        for i in range(len(long_)):
+            if long_[:i] + long_[i + 1:] == short:
+                return True
+        return False
+
+    @staticmethod
+    def _looks_random(label):
+        """Machine-generated-looking label: long, letters only, few vowels or long consonant runs."""
+        if len(label) < 10 or not label.isalpha():
+            return False
+        vowels = sum(c in "aeiou" for c in label)
+        longest_run = run = 0
+        for c in label:
+            run = run + 1 if c not in "aeiouy" else 0
+            longest_run = max(longest_run, run)
+        return vowels / len(label) < 0.25 or longest_run >= 5
+
+    @classmethod
+    def hostname_structure(cls, hostname, ext=None):
+        """Registrable-domain-aware hostname features used for impersonation checks."""
+        from User.services.domain_normalization import _EXTRACTOR
+        ext = ext or _EXTRACTOR(hostname)
+        registered_label = (ext.domain or "").lower()
+        registered_domain = f"{registered_label}.{ext.suffix}" if ext.suffix else hostname
+        sub_labels = [l for l in (ext.subdomain or "").lower().split(".") if l]
+        sub_tokens = [t for l in sub_labels for t in l.split("-") if t]
+        reg_tokens = [t for t in registered_label.split("-") if t]
+        own_brand = registered_label in IMPERSONATED_BRANDS or registered_domain in TRUSTED_DOMAINS
+
+        brand_in_subdomain = sorted({t for t in sub_tokens if t in IMPERSONATED_BRANDS and t != registered_label})
+        brand_in_registered_label = sorted({t for t in reg_tokens if t in IMPERSONATED_BRANDS}
+                                           ) if not own_brand and len(reg_tokens) > 1 else []
+        lookalike = set()
+        # Subdomains of a brand's own (or a trusted) registrable domain are the
+        # brand's own namespace (mail.google.com): no look-alike check there.
+        for token in (set(sub_tokens) | set(reg_tokens)) if not own_brand else set():
+            if token in IMPERSONATED_BRANDS or len(token) < 3:
+                continue
+            for brand in FUZZY_BRANDS:
+                if cls._within_one_edit(token, brand):
+                    lookalike.add(f"{token}~{brand}")
+        return {
+            "registered_domain": registered_domain,
+            "subdomain": ".".join(sub_labels),
+            "subdomain_label_count": len(sub_labels),
+            "brand_in_subdomain": brand_in_subdomain,
+            "brand_in_registered_label": brand_in_registered_label,
+            "brand_lookalike": sorted(lookalike),
+            "tld_in_subdomain": sorted({l for l in sub_labels if l in TLD_LIKE_LABELS}),
+            "host_login_keywords": sorted({t for t in sub_tokens + reg_tokens if t in HOST_LOGIN_KEYWORDS}
+                                          | {l for l in sub_labels if l in HOST_LOGIN_KEYWORDS}),
+            "random_labels": sorted({l for l in sub_labels + [registered_label] if cls._looks_random(l)}),
+        }
 
     @staticmethod
     def _calculate_entropy(text):

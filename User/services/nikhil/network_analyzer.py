@@ -5,7 +5,8 @@ import concurrent.futures
 from datetime import datetime
 
 from User.security import outbound
-from User.services.domain_normalization import normalize_url
+from User.services.domain_normalization import normalize_url, _SCHEME_RE
+from User.services.nikhil.webpage_analyzer import WebpageAnalyzer
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,10 @@ class NetworkAnalyzer:
         evidence["registered_domain"] = norm.registered_domain
         evidence["tld"] = norm.suffix
         evidence["is_ip_address"] = norm.is_ip
-        evidence["ssl"]["is_https"] = norm.scheme == 'https'
+        scheme_inferred = not _SCHEME_RE.match((url or '').strip())
+        evidence["scheme_inferred"] = scheme_inferred
+        # A scheme-less submission says nothing about HTTPS; it is not "plain HTTP".
+        evidence["ssl"]["is_https"] = None if scheme_inferred else norm.scheme == 'https'
         if norm.is_ip:
             evidence["network_findings"].append(f"Target hostname is a raw IP address: {norm.hostname}")
 
@@ -79,11 +83,21 @@ class NetworkAnalyzer:
         except outbound.OutboundError as err:
             evidence["status"] = "FAILED"
             evidence["ip_resolution"]["error"] = err.reason
+            kind = err.detail.rsplit(': ', 1)[-1] if ': ' in (err.detail or '') else ''
             if err.reason == 'dns_timeout':
                 # Resolver failure (infrastructure), unlike NXDOMAIN which is evidence about the site.
                 evidence["ip_resolution"]["timed_out"] = True
-            evidence["error"] = f"DNS resolution failed: {err.reason}"
-            evidence["network_findings"].append(f"DNS Resolution failed for {norm.hostname}")
+                kind = 'timeout'
+            evidence["ip_resolution"]["failure_kind"] = kind or 'resolver_error'
+            if kind == 'nxdomain':
+                evidence["error"] = "DNS: domain does not exist (NXDOMAIN)"
+                evidence["network_findings"].append(f"Domain does not exist (NXDOMAIN): {norm.hostname}")
+            elif kind == 'no_address':
+                evidence["error"] = "DNS: domain has no address records"
+                evidence["network_findings"].append(f"Domain has no address records: {norm.hostname}")
+            else:
+                evidence["error"] = f"DNS resolution failed: {err.reason} ({kind or 'resolver error'})"
+                evidence["network_findings"].append(f"DNS Resolution failed for {norm.hostname}")
             return evidence
 
         evidence["ip_resolution"]["primary_ip"] = target.addresses[0]
@@ -102,8 +116,10 @@ class NetworkAnalyzer:
 
         # 2. HTTP metadata via pinned HEAD, redirects validated per hop
         try:
+            # Scheme-less input: probe HTTPS (as the webpage collector does first).
+            head_url = ('https://' + target.url.split('://', 1)[1]) if scheme_inferred else target.url
             resp = outbound.safe_request(
-                target.url, method='HEAD', headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PhishScan/1.0"},
+                head_url, method='HEAD', headers={"User-Agent": WebpageAnalyzer.USER_AGENT},
                 max_redirects=3, connect_timeout=cls.HTTP_TIMEOUT, read_timeout=cls.HTTP_TIMEOUT,
                 total_timeout=cls.HTTP_TIMEOUT * 2, read_body=False)
             evidence["http_metadata"]["status_code"] = resp.status

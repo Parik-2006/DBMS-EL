@@ -5,6 +5,7 @@ Free-only threat intelligence for IOC correlation (abuse.ch).
 import os
 import logging
 import requests
+from User.services.nikhil import provider_http
 from User.services.nikhil.free_only_guard import FreeOnlyGuard
 
 logger = logging.getLogger(__name__)
@@ -111,8 +112,8 @@ class ThreatFoxProvider:
         }
 
         try:
-            response = requests.post(
-                THREATFOX_API_URL,
+            response = provider_http.request(
+                'POST', THREATFOX_API_URL, provider='ThreatFox',
                 headers=headers,
                 json=payload,
                 timeout=self.timeout

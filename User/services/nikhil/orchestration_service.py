@@ -39,6 +39,7 @@ cannot conclude Benign.
 """
 import concurrent.futures
 import contextvars
+import inspect
 import logging
 import os
 import threading
@@ -125,10 +126,12 @@ class FallbackOrchestrator:
     # BLOCKED (outbound policy) is included: the target was never inspected.
     INCOMPLETE_STATUSES = {
         'webpage': {'TIMEOUT', 'ERROR', 'BLOCKED', 'FAILED', 'UNAVAILABLE', 'SKIPPED',
-                    'SSL_ERROR', 'REDIRECT_ERROR'},
+                    'SSL_ERROR', 'REDIRECT_ERROR', 'ACCESS_DENIED', 'HTTP_ERROR'},
         'network': {'TIMEOUT', 'ERROR', 'FAILED', 'BLOCKED'},
         'threat_intelligence': {'TIMEOUT', 'ERROR', 'UNAVAILABLE', 'RATE_LIMITED', 'SKIPPED_PRIVATE_TARGET'},
     }
+    PROVIDER_FAILURE_STATUSES = {'UNAVAILABLE', 'AUTH_ERROR', 'RATE_LIMITED', 'TIMEOUT', 'ERROR',
+                                 'CONFIGURATION_BLOCKED'}
     AI_FAILURE_STATUSES = {'TIMEOUT', 'ERROR', 'UNAVAILABLE', 'RATE_LIMITED', 'QUOTA_EXCEEDED',
                            'BLOCKED', 'INVALID_RESPONSE'}
 
@@ -183,14 +186,28 @@ class FallbackOrchestrator:
             return False
         return bool(norm.hostname) and not norm.is_ip and bool(norm.suffix)
 
-    def _run_visual(self, url, scan_id, tenant_id, investigation_id):
+    # Safety margin between the visual run's own deadline and the collector limit, so
+    # the browser is closed by the collector itself instead of being abandoned while
+    # still holding the (single) browser slot.
+    VISUAL_DEADLINE_MARGIN = 2.0
+
+    def _run_visual(self, url, scan_id, tenant_id, investigation_id, limit_seconds=None):
         """Chromium is the heaviest collector: cap concurrent browsers per process."""
+        submitted = time.perf_counter()
         if not _visual_slots.acquire(timeout=VISUAL_QUEUE_SECONDS):
             return {"status": "UNAVAILABLE", "error": "Visual analysis skipped: browser capacity busy",
                     "visual_findings": [], "screenshot_reference": None}
         try:
-            return self.visual_analyzer.analyze_visual(
-                url, scan_id=scan_id, tenant_id=tenant_id, investigation_id=investigation_id)
+            limit = limit_seconds if limit_seconds is not None else self.COLLECTOR_LIMITS['visual']
+            waited = time.perf_counter() - submitted
+            deadline = limit - waited - self.VISUAL_DEADLINE_MARGIN
+            kwargs = {'scan_id': scan_id, 'tenant_id': tenant_id, 'investigation_id': investigation_id}
+            try:
+                if 'deadline_seconds' in inspect.signature(self.visual_analyzer.analyze_visual).parameters:
+                    kwargs['deadline_seconds'] = deadline
+            except (TypeError, ValueError):
+                pass  # test doubles without an inspectable signature
+            return self.visual_analyzer.analyze_visual(url, **kwargs)
         finally:
             _visual_slots.release()
 
@@ -205,16 +222,32 @@ class FallbackOrchestrator:
         """Return (is_complete, [reasons]) for an evidence bundle."""
         reasons = []
         for name, bad in cls.INCOMPLETE_STATUSES.items():
-            status = (evidence_data.get(name) or {}).get('status')
+            collector = evidence_data.get(name) or {}
+            status = collector.get('status')
             if status in bad:
-                reasons.append(f"{name.replace('_', ' ')}: {status}")
+                # Say exactly what is missing and why (category + collector message).
+                why = collector.get('failure_category') or ''
+                message = str(collector.get('error') or '').strip()
+                detail = "; ".join(x for x in (why, message[:160]) if x)
+                reasons.append(f"{name.replace('_', ' ')}: {status}" + (f" ({detail})" if detail else ""))
+        ti = evidence_data.get('threat_intelligence') or {}
+        if ti.get('status') == 'PARTIAL':
+            # URL/domain reputation (ThreatFox, URLhaus) is what a Benign verdict leans
+            # on; if either did not answer, absence of a match is not verified.
+            sources = ti.get('sources') or {}
+            failed = [f"{name} {(sources.get(key) or {}).get('status')}"
+                      for key, name in (('threatfox', 'ThreatFox'), ('urlhaus', 'URLhaus'))
+                      if (sources.get(key) or {}).get('status') in cls.PROVIDER_FAILURE_STATUSES]
+            if failed:
+                reasons.append("threat intelligence: PARTIAL (" + ", ".join(failed) + ")")
         if ((evidence_data.get('network') or {}).get('ip_resolution') or {}).get('timed_out'):
             reasons.append("network: DNS resolution timed out")
         if (evidence_data.get('investigation_policy') or {}).get('external_lookups') is False:
             reasons.append("outbound policy: target is not a public destination; "
                            "external threat intelligence and AI were not consulted")
         ai = evidence_data.get('ai_analysis') or {}
-        if ai.get('ai_required') and ai.get('status') in cls.AI_FAILURE_STATUSES | {'NOT_RUN'}:
+        if (ai.get('ai_required') and ai.get('status') in cls.AI_FAILURE_STATUSES | {'NOT_RUN'}
+                and not (ai.get('gatekeeper') or {}).get('deterministic_sufficient')):
             reasons.append(f"ai analysis: {ai.get('status')}")
         if ai.get('skipped_for_budget'):
             reasons.append("ai analysis: skipped (time budget)")
@@ -283,7 +316,9 @@ class FallbackOrchestrator:
         # 1-3. Independent collectors, concurrently.
         fut_webpage = self._submit('webpage', lambda: self.webpage_analyzer.analyze_webpage(url))
         fut_network = self._submit('network', lambda: self.network_analyzer.analyze_network(url))
-        fut_visual = self._submit('visual', lambda: self._run_visual(url, scan_id, tenant_id, investigation_id))
+        visual_limit = min(self.COLLECTOR_LIMITS['visual'], remaining())
+        fut_visual = self._submit('visual', lambda: self._run_visual(
+            url, scan_id, tenant_id, investigation_id, limit_seconds=visual_limit))
 
         network_evidence = collect('network', fut_network, lambda st, err: {
             "status": st, "error": err, "network_findings": [], "ip_resolution": {}, "domain": None})
